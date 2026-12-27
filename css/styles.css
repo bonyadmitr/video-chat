@@ -45,7 +45,7 @@ button.danger    { background: var(--danger); }
   position: relative;
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
-  height: 100%; padding: 2rem; text-align: center; gap: 1.5rem;
+  min-height: 100%; padding: 4.5rem 2rem 2rem; text-align: center; gap: 1.5rem;
 }
 .landing h1 { margin: 0; font-size: clamp(1.75rem, 5vw, 2.5rem); }
 .landing p  { color: var(--muted); max-width: 28rem; }
@@ -97,6 +97,14 @@ button.danger    { background: var(--danger); }
   margin-top: 0.5rem;
 }
 .diagnostics { margin-top: 1.5rem; opacity: 0.8; }
+
+.install {
+  width: min(28rem, 100%); margin-top: 1rem; padding: 1rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.install[hidden], .install button[hidden], .recent[hidden] { display: none; }
+.install p { margin: 0 0 0.75rem; }
+.install .actions { display: flex; gap: 0.5rem; justify-content: center; }
 
 .app-version { color: var(--muted); font-size: 0.75rem; margin-top: 0.75rem; }
 .settings-room .app-version { margin-left: 0.5rem; }
@@ -434,7 +442,7 @@ button.danger    { background: var(--danger); }
   width: 100%; min-height: 44px; margin-top: 0.25rem; padding: 0 0.75rem; font-size: 16px;
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 0.5rem;
 }
-#link-text { white-space: pre-line; }
+#link-text, #join-body { white-space: pre-line; }
 .modal .actions[hidden] { display: none; }
 
 /* Chat panel — fixed to the viewport on every breakpoint. Fixed positioning

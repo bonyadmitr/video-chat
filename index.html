@@ -72,6 +72,10 @@
 })();
 </script>
   <link rel="stylesheet" href="/video-chat/css/styles.css">
+  <link rel="manifest" href="/video-chat/manifest.json">
+  <link rel="apple-touch-icon" href="/video-chat/icons/icon-180.png">
+  <link rel="icon" href="/video-chat/icons/icon-192.png">
+  <meta name="theme-color" content="#0b0d12">
 </head>
 <body>
   <main class="landing">
@@ -104,6 +108,13 @@
         <button id="diag-clear" type="button" class="secondary" data-i18n="settings.clearLogs">Clear logs</button>
       </div>
     </div>
+    <div class="install" id="install" hidden>
+      <p id="install-text"></p>
+      <div class="actions">
+        <button id="install-yes" type="button" hidden data-i18n="install.button">Install</button>
+        <button id="install-no" type="button" class="secondary" data-i18n="install.hide">Hide</button>
+      </div>
+    </div>
     <div class="app-version"></div>
   </main>
 
@@ -111,7 +122,8 @@
     import { applyDom, getLang, setLang, t } from "/video-chat/js/i18n.js";
     import { downloadLogs, clearLogs } from "/video-chat/js/logger.js";
     import { VERSION } from "/video-chat/js/version.js";
-    import { roomUrl, serverUrl } from "/video-chat/js/site.js";
+    import { isInstalled, keepInPhone } from "/video-chat/js/offline.js";
+    import { roomFromText, roomUrl, serverUrl } from "/video-chat/js/site.js";
     applyDom();
     // Opened from the copy, the server may be asleep: it needs half a minute.
     fetch(serverUrl("/health"), { cache: "no-store" }).catch(() => {});
@@ -228,6 +240,42 @@
     }
     renderRecent();
 
+    let isSaved = false;
+    const paintVersion = () => {
+      document.querySelector(".app-version").textContent = `v${VERSION}${isSaved ? " · " + t("install.saved") : ""}`;
+    };
+    window.addEventListener("langchange", paintVersion);
+    keepInPhone({
+      // Not while a link is being pasted: the reload would wipe the field.
+      onNewVersion: () => { if (!document.getElementById("room-name").value) location.reload(); },
+      onSaved: () => { isSaved = true; paintVersion(); },
+    });
+
+    // The saved page of Safari is thrown away after a week without visits; the
+    // one on the home screen is not.
+    const HIDE_KEY = "webvideochat.installHidden";
+    const install = document.getElementById("install");
+    const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    let installKey = isIos ? "install.ios" : null;
+    const paintInstall = () => {
+      install.hidden = !installKey || isInstalled() || localStorage.getItem(HIDE_KEY) === "1";
+      if (installKey) document.getElementById("install-text").textContent = t(installKey);
+    };
+    paintInstall();
+    window.addEventListener("langchange", paintInstall);
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      installKey = "install.other";
+      const yes = document.getElementById("install-yes");
+      yes.hidden = false;
+      yes.onclick = () => { e.prompt(); install.hidden = true; };
+      paintInstall();
+    });
+    document.getElementById("install-no").addEventListener("click", () => {
+      localStorage.setItem(HIDE_KEY, "1");
+      paintInstall();
+    });
+
     document.getElementById("new-call").addEventListener("click", () => {
       const id = crypto.randomUUID();
       location.href = roomUrl(id);
@@ -236,6 +284,8 @@
     document.getElementById("named-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const raw = document.getElementById("room-name").value;
+      const linked = roomFromText(raw);
+      if (linked) { location.href = linked; return; }
       const slug = slugify(raw);
       if (!slug) return;
       pushRecent(slug);

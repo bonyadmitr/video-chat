@@ -8,7 +8,7 @@ const MESSAGES = {
     "landing.start": "Start a new call",
     "landing.or": "or",
     "landing.named": "Join a room by name",
-    "landing.namePlaceholder": "Room name (e.g. family)",
+    "landing.namePlaceholder": "Room name or a link",
     "landing.join": "Join",
     "landing.recent": "Recent rooms",
 
@@ -67,7 +67,7 @@ const MESSAGES = {
     "link.badInvite": "The link is damaged: probably only a part of it was copied. Ask to send it again.",
     "link.oldBrowser": "This phone is too old for calls by link: iOS 16.4 or newer is needed.",
     "link.replyPassedTitle": "Reply received",
-    "link.replyPassed": "Go back to the tab with the call, it connects there. This tab can be closed.",
+    "link.replyPassed": "Go back to the tab with the call, it connects there. This tab can be closed.\n\nIf the call is in the app on the home screen, copy the link you have received and paste it there instead.",
     "link.cancel": "Cancel",
 
     "settings.path": "Connection",
@@ -92,6 +92,11 @@ const MESSAGES = {
     "settings.downloadLogs": "Download logs",
     "settings.clearLogs": "Clear logs",
     "status.logsCleared": "Logs cleared",
+    "install.ios": "Put it on the home screen: Share, View More, Add to Home Screen. Then open it from there once: it is saved on that first start and will open even when the address of the site is blocked.",
+    "install.saved": "saved on this device",
+    "install.other": "Install it: it will open even when the address of the site is blocked.",
+    "install.button": "Install",
+    "install.hide": "Hide",
     "landing.diagnostics": "Diagnostics",
 
     // Modals
@@ -117,7 +122,7 @@ const MESSAGES = {
     "landing.start": "Начать звонок",
     "landing.or": "или",
     "landing.named": "Зайти в комнату по имени",
-    "landing.namePlaceholder": "Имя комнаты (напр. family)",
+    "landing.namePlaceholder": "Имя комнаты или ссылка",
     "landing.join": "Войти",
     "landing.recent": "Недавние комнаты",
 
@@ -171,7 +176,7 @@ const MESSAGES = {
     "link.badInvite": "Ссылка повреждена: скорее всего, скопировалась только часть. Попроси прислать её ещё раз.",
     "link.oldBrowser": "Этот телефон слишком старый для звонка по ссылке: нужна iOS 16.4 или новее.",
     "link.replyPassedTitle": "Ответ получен",
-    "link.replyPassed": "Вернись на вкладку со звонком, соединение пойдёт там. Эту вкладку можно закрыть.",
+    "link.replyPassed": "Вернись на вкладку со звонком, соединение пойдёт там. Эту вкладку можно закрыть.\n\nЕсли звонок открыт в приложении с экрана телефона, скопируй полученную ссылку и вставь её там.",
     "link.cancel": "Отмена",
 
     "settings.path": "Связь",
@@ -195,6 +200,11 @@ const MESSAGES = {
     "settings.downloadLogs": "Скачать логи",
     "settings.clearLogs": "Очистить логи",
     "status.logsCleared": "Логи очищены",
+    "install.ios": "Добавь на экран телефона: Поделиться, Ещё, На экран Домой. Потом один раз открой оттуда: при первом запуске всё сохранится, и дальше будет открываться, даже если адрес сайта закрыт.",
+    "install.saved": "сохранено на устройстве",
+    "install.other": "Установи: тогда откроется, даже если адрес сайта закрыт.",
+    "install.button": "Установить",
+    "install.hide": "Скрыть",
     "landing.diagnostics": "Диагностика",
 
     "modal.https.title": "Нужен HTTPS",

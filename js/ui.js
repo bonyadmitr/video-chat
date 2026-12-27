@@ -6,10 +6,12 @@ import { applyDom, getLang, setLang, t } from "/video-chat/js/i18n.js";
 import { applyIcons, setIcon } from "/video-chat/js/icons.js";
 import { log, warn, error, downloadLogs, clearLogs, flushLogs } from "/video-chat/js/logger.js";
 import { VERSION } from "/video-chat/js/version.js";
+import { keepInPhone } from "/video-chat/js/offline.js";
 import { BASE, roomFromAddress, serverUrl } from "/video-chat/js/site.js";
 
 applyDom();
 applyIcons();
+keepInPhone();
 for (const el of document.querySelectorAll(".app-version")) el.textContent = `v${VERSION}`;
 
 const localVideo  = document.getElementById("local");
@@ -291,9 +293,10 @@ const FALLBACK_ICE = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.goo
 // may have the TURN passwords, so do not hold the Join button for long.
 async function loadConfig(btnJoin) {
   try {
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    const giveUpAt = Date.now() + 5000; // refreshCredentials goes on trying
+    for (let attempt = 1; Date.now() < giveUpAt; attempt++) {
       try {
-        const res = await fetch(serverUrl("/config.json"), { signal: AbortSignal.timeout(6000) });
+        const res = await fetch(serverUrl("/config.json"), { signal: AbortSignal.timeout(giveUpAt - Date.now()) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return await res.json();
       } catch (err) {
