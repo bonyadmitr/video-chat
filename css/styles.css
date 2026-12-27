@@ -1,0 +1,566 @@
+/* public/css/styles.css */
+:root {
+  color-scheme: dark;
+  --bg: #0b0d12;
+  --surface: #151821;
+  --surface-2: #1f2330;
+  --border: #2a2f3d;
+  --text: #e6e8ee;
+  --muted: #9aa1b1;
+  --accent: #4f7cff;
+  --accent-hover: #6a91ff;
+  --danger: #ff5a5f;
+  --tap: 44px;
+  --radius: 12px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  /* manipulation: allows pan and pinch-zoom, suppresses double-tap zoom. */
+  touch-action: manipulation;
+}
+/* Explicitly allow pinch-zoom on the video itself. */
+.stage video { touch-action: pinch-zoom; }
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--accent);
+  border: none;
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: 0 1.25rem;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+button:hover { background: var(--accent-hover); }
+button.secondary { background: var(--surface-2); }
+button.danger    { background: var(--danger); }
+
+/* Landing */
+.landing {
+  position: relative;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  height: 100%; padding: 2rem; text-align: center; gap: 1.5rem;
+}
+.landing h1 { margin: 0; font-size: clamp(1.75rem, 5vw, 2.5rem); }
+.landing p  { color: var(--muted); max-width: 28rem; }
+
+.landing-or {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  position: relative;
+  width: 12rem;
+  text-align: center;
+}
+.landing-or::before, .landing-or::after {
+  content: "";
+  position: absolute; top: 50%;
+  width: 3rem; height: 1px; background: var(--border);
+}
+.landing-or::before { left: 0; }
+.landing-or::after  { right: 0; }
+
+.named-form {
+  display: flex; gap: 0.5rem;
+  width: min(28rem, 100%);
+  justify-content: center;
+}
+.named-form input {
+  flex: 1;
+  height: var(--tap);
+  padding: 0 1rem;
+  font: inherit;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.named-form input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.named-form button {
+  flex: 0 0 auto;
+  padding: 0 1.5rem;
+}
+
+.recent,
+.diagnostics {
+  width: min(28rem, 100%);
+  display: flex; flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.diagnostics { margin-top: 1.5rem; opacity: 0.8; }
+
+.app-version { color: var(--muted); font-size: 0.75rem; margin-top: 0.75rem; }
+.settings-room .app-version { margin-left: 0.5rem; }
+
+/* Lightweight transient toast (used on the landing page, which has no
+   in-call banner). Fades in/out via the .show class. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 2rem;
+  transform: translateX(-50%);
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 0.6rem 1.1rem;
+  border-radius: 0.6rem;
+  font-size: 0.9rem;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  pointer-events: none;
+  z-index: 1000;
+}
+.toast.show { opacity: 1; }
+.recent-title {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.recent-list {
+  display: flex; flex-wrap: wrap; gap: 0.5rem;
+  justify-content: center;
+}
+.recent-item {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  height: 36px;
+}
+.recent-item:hover { background: var(--surface); border-color: var(--accent); }
+.recent-open {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  padding: 0 0.5rem 0 0.85rem;
+  height: 100%;
+  font-size: 0.9rem;
+  cursor: pointer;
+  min-width: 0;
+  min-height: 0;
+  display: inline-flex; align-items: center;
+}
+.recent-del {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  width: 28px;
+  height: 100%;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0;
+  min-width: 28px;
+  min-height: 0;
+}
+.recent-del:hover { color: var(--danger); }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+}
+
+/* Language switch — two pill buttons */
+.lang-switch {
+  display: inline-flex;
+  gap: 0.25rem;
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 0.2rem;
+}
+.lang-switch button {
+  background: transparent;
+  color: var(--muted);
+  min-height: 30px;
+  height: 30px;
+  min-width: 44px;
+  padding: 0 0.65rem;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  border: none;
+  cursor: pointer;
+}
+.lang-switch button.active {
+  background: var(--accent);
+  color: var(--text);
+}
+.lang-switch button:hover:not(.active) { color: var(--text); }
+.landing .lang-switch {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+}
+/* Inside a modal, the language switch sits on its own row so it doesn't
+   overlap the heading text. */
+.modal .lang-switch {
+  display: inline-flex;
+  margin-bottom: 1rem;
+}
+.modal { position: relative; }
+.modal select {
+  width: 100%;
+  height: 40px;
+  padding: 0 0.75rem;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  margin-top: 0.35rem;
+}
+.settings-hint {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 0.5rem 0 0;
+}
+.settings-room {
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 0 0 1rem;
+}
+.settings-room strong { color: var(--text); }
+.settings-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.settings-checkbox input { width: 18px; height: 18px; }
+
+/* Live-call connection stats overlay (opt-in via settings). */
+.stats-overlay {
+  position: absolute;
+  bottom: 1rem; left: 1rem;
+  z-index: 3;
+  background: rgba(15,17,24,0.75);
+  color: var(--muted);
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  pointer-events: none;
+  white-space: pre;
+}
+.stats-overlay[hidden] { display: none; }
+
+/* Call shell */
+.call {
+  position: relative;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  height: 100%;
+}
+.stage {
+  position: relative;
+  background: #000;
+  overflow: hidden;
+}
+/* Default: fit the whole frame (letterbox). Toggle .fill on .stage to crop.
+   Remote is NOT mirrored — you see the other person as they really are. */
+.stage video#remote { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.stage.fill video#remote { object-fit: cover; }
+/* Local self-preview. Aspect ratio is set dynamically from the actual track
+   in ui.js (attachLocalStream) — no hard 3:4 default. We also use contain so
+   we see the FULL self frame instead of cropping. Mirrored, and tappable to
+   move between corners (see ui.js). */
+.stage video.local {
+  position: absolute;
+  width: 28%;
+  max-width: 200px;
+  min-width: 120px;
+  height: auto;
+  top: 1rem; right: 1rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #000;
+  z-index: 2;
+  object-fit: contain;
+  cursor: pointer;
+}
+/* Mirror the self-preview only for the front/selfie camera (toggled in
+   ui.js by facingMode) — the rear/main camera is shown un-mirrored. */
+.stage video.local.mirror { transform: scaleX(-1); }
+/* Self-preview corner positions — tap to cycle. Each sets all four offsets
+   so switching corners fully resets the previous one. */
+.stage video.local.corner-tr { top: 1rem; right: 1rem; bottom: auto; left: auto; }
+.stage video.local.corner-tl { top: 1rem; left: 1rem; bottom: auto; right: auto; }
+.stage video.local.corner-br { bottom: 1rem; right: 1rem; top: auto; left: auto; }
+.stage video.local.corner-bl { bottom: 1rem; left: 1rem; top: auto; right: auto; }
+
+/* "Immersive" mode: tap on stage hides controls + banner so the remote
+   video gets the whole vertical space. Local PiP stays so the user can
+   see themselves. */
+.call.immersive .controls,
+.call.immersive #banner { display: none !important; }
+
+/* CSS full-bleed fallback for the iOS standalone PWA, where the native video
+   fullscreen player isn't available. The stage covers the whole viewport and
+   the controls float over it instead of taking their own grid row, so the
+   remote video gets the full screen height. */
+.call.css-fullscreen { position: fixed; inset: 0; z-index: 1000; background: #000; }
+.call.css-fullscreen .stage { position: absolute; inset: 0; }
+.call.css-fullscreen .controls {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  background: transparent; border-top: none;
+}
+
+/* Peer status overlay — small badges in the top-left of the remote video. */
+.peer-status {
+  position: absolute;
+  top: 1rem; left: 1rem;
+  display: flex; gap: 0.5rem;
+  z-index: 3;
+  pointer-events: none;
+}
+.peer-status .badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px;
+  background: rgba(255,90,95,0.85);
+  border-radius: 50%;
+  color: var(--text);
+}
+.peer-status .badge svg { width: 18px; height: 18px; display: block; }
+.peer-status .badge[hidden] { display: none; }
+
+.controls {
+  display: flex; gap: 0.5rem; justify-content: center; align-items: center;
+  padding: 1rem; background: var(--surface);
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.controls button {
+  background: var(--surface-2);
+  min-width: var(--tap);
+  height: var(--tap);
+  padding: 0 0.85rem;
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  border-radius: 999px;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+/* `.controls button` sets display:inline-flex, which overrides the UA
+   [hidden]{display:none} rule — without this the flip-camera button (and
+   the share button on phones) stayed visible despite hidden=true. */
+.controls button[hidden] { display: none; }
+.controls button .ico { display: inline-flex; align-items: center; }
+.controls button .ico svg { width: 20px; height: 20px; display: block; }
+.controls button.active { background: var(--accent); }
+.controls button.danger { background: var(--danger); }
+/* Tighten controls on narrow screens — hide labels, keep icons. */
+@media (max-width: 640px) {
+  .controls button .lbl { display: none; }
+  .controls button { padding: 0; width: var(--tap); justify-content: center; }
+}
+
+.banner {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  top: 1rem; padding: 0.5rem 0.75rem;
+  background: rgba(15,17,24,0.85);
+  border-radius: 18px;
+  color: var(--text);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  row-gap: 0.5rem;
+  column-gap: 0.5rem;
+  max-width: calc(100% - 2rem);
+  box-sizing: border-box;
+  text-align: center;
+}
+.banner.hidden { display: none; }
+.banner-action {
+  background: var(--accent);
+  color: var(--text);
+  border: none;
+  padding: 0 0.85rem;
+  height: 32px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  white-space: nowrap;
+}
+.banner-action svg { width: 14px; height: 14px; }
+.banner-action[hidden] { display: none; }
+
+/* Error/permission cards */
+.modal-backdrop {
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,0.6);
+  align-items: center; justify-content: center;
+  padding: 1rem; z-index: 10;
+}
+.modal-backdrop:not([hidden]) { display: flex; }
+.modal {
+  background: var(--surface);
+  padding: 1.5rem;
+  border-radius: var(--radius);
+  max-width: 28rem;
+}
+.modal h2 { margin-top: 0; }
+.modal .actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
+
+.modal button:disabled { opacity: 0.45; }
+.link-button {
+  background: none; color: var(--muted);
+  font-size: 0.85rem; text-decoration: underline;
+  min-height: 44px; margin-top: 0.5rem;
+}
+#link-reply-row { display: block; margin-top: 1rem; }
+#link-reply-row[hidden] { display: none; }
+/* 16px: with a smaller font Safari zooms the page in on focus. */
+#link-reply {
+  width: 100%; min-height: 44px; margin-top: 0.25rem; padding: 0 0.75rem; font-size: 16px;
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 0.5rem;
+}
+#link-text { white-space: pre-line; }
+.modal .actions[hidden] { display: none; }
+
+/* Chat panel — fixed to the viewport on every breakpoint. Fixed positioning
+   keeps the chat out of .call's layout flow, so its slide-in animation
+   doesn't trigger a repaint of the video underneath. (We previously used
+   position:absolute inside the grid container, which caused the video to
+   "shudder" on desktop when the panel slid in.)  Also dropped the
+   backdrop-filter blur for the same reason — it forces a full repaint
+   of the video on every animation frame. */
+.chat {
+  position: fixed;
+  right: 0; top: 0; bottom: 0;
+  width: min(360px, 100%);
+  background: rgb(11,13,18);
+  border-left: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  z-index: 4;
+  transform: translateX(100%);
+  transition: transform 0.25s ease;
+  will-change: transform;
+}
+.chat.open { transform: translateX(0); }
+.chat-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  color: var(--text);
+  position: relative;
+}
+.chat-close {
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  width: 36px; height: 36px;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.chat-close:hover { color: var(--text); background: var(--surface-2); }
+.chat .log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.chat .msg {
+  padding: 0.5rem 0.75rem;
+  border-radius: 14px;
+  background: var(--surface-2);
+  max-width: 80%;
+  width: fit-content;
+  align-self: flex-start;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.chat .msg.mine {
+  align-self: flex-end;
+  background: var(--accent);
+}
+.chat form {
+  display: flex;
+  padding: 0.5rem;
+  gap: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+.chat input {
+  flex: 1; height: var(--tap); padding: 0 0.75rem; font: inherit;
+  background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 999px;
+  min-width: 0;
+}
+.chat form button {
+  width: var(--tap); height: var(--tap);
+  padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--text);
+  border: none; border-radius: 50%;
+  flex: 0 0 auto;
+}
+.chat form button .ico svg { width: 18px; height: 18px; display: block; }
+
+/* New-message indicator on the chat toggle button. */
+#btn-chat { position: relative; }
+.chat-badge {
+  position: absolute;
+  top: 4px; right: 4px;
+  width: 10px; height: 10px;
+  background: var(--danger);
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.chat-badge[hidden] { display: none; }
+
+/* Phone-sized screens: bottom sheet pinned to the visual viewport. */
+@media (max-width: 640px) {
+  .chat {
+    position: fixed;
+    left: 0; right: 0;
+    top: auto; bottom: 0;
+    width: 100%;
+    height: 70vh;
+    height: 70dvh;
+    max-height: 100dvh;
+    border-left: none;
+    border-top: 1px solid var(--border);
+    border-radius: 1rem 1rem 0 0;
+    transform: translateY(100%);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .chat.open { transform: translateY(0); }
+  .chat-header { padding-top: 1.1rem; }
+  .chat-header::before {
+    content: "";
+    position: absolute;
+    top: 6px; left: 50%;
+    transform: translateX(-50%);
+    width: 36px; height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+  }
+}

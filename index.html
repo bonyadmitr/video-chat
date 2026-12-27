@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>webVideoChat</title>
+  <script>// Inlined by the server into the <head> of every page. When a provider cuts
+// the connection after the first kilobytes, this is the only script that
+// arrives, so it must not depend on any other file.
+(function () {
+  // Missing before iOS 16.
+  if (!AbortSignal.timeout) {
+    AbortSignal.timeout = function (ms) {
+      var controller = new AbortController();
+      setTimeout(function () { controller.abort(); }, ms);
+      return controller.signal;
+    };
+  }
+
+  var STALL_MS = 15000;
+  var failed = [];
+  var reported = false;
+  var ready = false;
+  window.addEventListener("error", function (e) {
+    var url = e.target && (e.target.src || e.target.href);
+    if (url) { failed.push(url.replace(location.origin, "")); report("file failed to load"); }
+  }, true);
+  var timer = setTimeout(function () { report("page not ready after " + STALL_MS / 1000 + "s"); }, STALL_MS);
+  window.__bootDone = function () {
+    clearTimeout(timer);
+    ready = true;
+    var note = document.getElementById("boot-note");
+    if (note) note.remove();
+  };
+
+  function report(reason) {
+    if (reported || ready) return;
+    reported = true;
+    var loaded = performance.getEntriesByType("resource").map(function (r) {
+      return r.name.replace(location.origin, "").split("?")[0] + "=" + (r.transferSize || 0) + "b/" + Math.round(r.duration) + "ms";
+    });
+    var line = new Date().toISOString() + " ERROR [boot] " + reason + " failed=" + JSON.stringify(failed)
+      + " loaded=" + JSON.stringify(loaded) + " online=" + navigator.onLine;
+    // logger.js sends this on the next page load that works: right now the
+    // connection to the server is most likely the thing that is broken.
+    try {
+      var unsent = JSON.parse(localStorage.getItem("webvideochat.unsent") || "[]");
+      unsent.push(line);
+      localStorage.setItem("webvideochat.unsent", JSON.stringify(unsent.slice(-500)));
+    } catch (e) { /* storage blocked */ }
+    showNote();
+  }
+
+  function showNote() {
+    if (ready) return;
+    if (!document.body) { document.addEventListener("DOMContentLoaded", showNote); return; }
+    var ru = /^(ru|be|uk)/.test(navigator.language || "");
+    var note = document.createElement("div");
+    note.id = "boot-note";
+    note.style.cssText = "position:fixed;z-index:9999;left:12px;right:12px;top:12px;padding:14px;border-radius:12px;"
+      + "background:#7f1d1d;color:#fff;font:16px/1.4 -apple-system,system-ui,sans-serif;text-align:center";
+    note.textContent = ru
+      ? "Страница загрузилась не полностью. Похоже, сеть обрывает соединение. Обнови страницу или попробуй другую сеть: Wi-Fi вместо мобильной или наоборот. "
+      : "The page did not load completely. Your network seems to cut the connection. Reload, or try another network: Wi-Fi instead of mobile data or the other way round. ";
+    var btn = document.createElement("button");
+    btn.textContent = ru ? "Обновить" : "Reload";
+    btn.onclick = function () { location.reload(); };
+    note.appendChild(btn);
+    document.body.appendChild(note);
+  }
+})();
+</script>
+  <link rel="stylesheet" href="/video-chat/css/styles.css">
+</head>
+<body>
+  <main class="landing">
+    <div class="lang-switch" id="lang-switch" aria-label="Language">
+      <button type="button" data-lang="en">EN</button>
+      <button type="button" data-lang="ru">RU</button>
+    </div>
+    <h1 data-i18n="landing.title">webVideoChat</h1>
+    <p data-i18n="landing.tagline">Free 1-on-1 video chat. Tap the button, share the link, talk.</p>
+    <button id="new-call" data-i18n="landing.start">Start a new call</button>
+
+    <div class="landing-or" data-i18n="landing.or">or</div>
+
+    <form id="named-form" class="named-form" autocomplete="off">
+      <label for="room-name" class="sr-only" data-i18n="landing.named">Join a room by name</label>
+      <input id="room-name" type="text" data-i18n-attr="placeholder:landing.namePlaceholder"
+             autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false">
+      <button type="submit" data-i18n="landing.join">Join</button>
+    </form>
+
+    <div class="recent" id="recent-wrap" hidden>
+      <div class="recent-title" data-i18n="landing.recent">Recent rooms</div>
+      <div class="recent-list" id="recent-list"></div>
+    </div>
+
+    <div class="diagnostics" id="diag-wrap" hidden>
+      <div class="recent-title" data-i18n="landing.diagnostics">Diagnostics</div>
+      <div class="actions" style="justify-content:center">
+        <button id="diag-download" type="button" class="secondary" data-i18n="settings.downloadLogs">Download logs</button>
+        <button id="diag-clear" type="button" class="secondary" data-i18n="settings.clearLogs">Clear logs</button>
+      </div>
+    </div>
+    <div class="app-version"></div>
+  </main>
+
+  <script type="module">
+    import { applyDom, getLang, setLang, t } from "/video-chat/js/i18n.js";
+    import { downloadLogs, clearLogs } from "/video-chat/js/logger.js";
+    import { VERSION } from "/video-chat/js/version.js";
+    import { roomUrl, serverUrl } from "/video-chat/js/site.js";
+    applyDom();
+    // Opened from the copy, the server may be asleep: it needs half a minute.
+    fetch(serverUrl("/health"), { cache: "no-store" }).catch(() => {});
+    document.querySelector(".app-version").textContent = `v${VERSION}`;
+
+    // Minimal transient toast — the landing page has no in-call banner.
+    let toastEl = null, toastTimer = null;
+    function toast(text) {
+      if (!toastEl) {
+        toastEl = document.createElement("div");
+        toastEl.className = "toast";
+        document.body.appendChild(toastEl);
+      }
+      toastEl.textContent = text;
+      // Force reflow so the opacity transition replays on rapid re-clicks.
+      void toastEl.offsetWidth;
+      toastEl.classList.add("show");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("show"), 1800);
+    }
+
+    // Diagnostics: logs are persisted across sessions, so a user can come
+    // back to the home screen after a failed call and download the logs.
+    const diagWrap = document.getElementById("diag-wrap");
+    diagWrap.hidden = false;
+    document.getElementById("diag-download").addEventListener("click", () => {
+      downloadLogs(`webvideochat-${new Date().toISOString().slice(0,19)}.log`);
+    });
+    document.getElementById("diag-clear").addEventListener("click", () => {
+      clearLogs();
+      toast(t("status.logsCleared"));
+    });
+
+    const sw = document.getElementById("lang-switch");
+    function paint() {
+      const lang = getLang();
+      for (const btn of sw.querySelectorAll("button")) {
+        btn.classList.toggle("active", btn.dataset.lang === lang);
+      }
+    }
+    paint();
+    sw.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-lang]");
+      if (!btn) return;
+      setLang(btn.dataset.lang);
+      paint();
+    });
+
+    // Slugify a free-form room name to a URL-safe id. Lowercase Latin +
+    // digits + the whole Cyrillic block, anything else collapses to a dash.
+    function slugify(s) {
+      return s
+        .toLowerCase()
+        .trim()
+        .normalize("NFKD")
+        .replace(/[̀-ͯ]/g, "") // strip combining diacritics
+        .replace(/[^a-z0-9Ѐ-ӿ]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 64);
+    }
+
+    // Recent rooms persisted in localStorage.
+    const RECENT_KEY = "webvideochat.recent";
+    const MAX_RECENT = 6;
+    function loadRecent() {
+      try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; }
+      catch { return []; }
+    }
+    function saveRecent(list) {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, MAX_RECENT)));
+    }
+    function pushRecent(name) {
+      const list = loadRecent().filter((n) => n !== name);
+      list.unshift(name);
+      saveRecent(list);
+    }
+    function removeRecent(name) {
+      saveRecent(loadRecent().filter((n) => n !== name));
+    }
+    function renderRecent() {
+      const wrap = document.getElementById("recent-wrap");
+      const list = document.getElementById("recent-list");
+      const items = loadRecent();
+      list.innerHTML = "";
+      if (!items.length) { wrap.hidden = true; return; }
+      wrap.hidden = false;
+      for (const name of items) {
+        const chip = document.createElement("span");
+        chip.className = "recent-item";
+
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "recent-open";
+        open.textContent = name;
+        open.addEventListener("click", () => {
+          pushRecent(name);
+          location.href = roomUrl(name);
+        });
+
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "recent-del";
+        del.setAttribute("aria-label", "Remove");
+        del.textContent = "×";
+        del.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeRecent(name);
+          renderRecent();
+        });
+
+        chip.append(open, del);
+        list.appendChild(chip);
+      }
+    }
+    renderRecent();
+
+    document.getElementById("new-call").addEventListener("click", () => {
+      const id = crypto.randomUUID();
+      location.href = roomUrl(id);
+    });
+
+    document.getElementById("named-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const raw = document.getElementById("room-name").value;
+      const slug = slugify(raw);
+      if (!slug) return;
+      pushRecent(slug);
+      location.href = roomUrl(slug);
+    });
+  </script>
+</body>
+</html>

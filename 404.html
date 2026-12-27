@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Call — webVideoChat</title>
+  <script>// Inlined by the server into the <head> of every page. When a provider cuts
+// the connection after the first kilobytes, this is the only script that
+// arrives, so it must not depend on any other file.
+(function () {
+  // Missing before iOS 16.
+  if (!AbortSignal.timeout) {
+    AbortSignal.timeout = function (ms) {
+      var controller = new AbortController();
+      setTimeout(function () { controller.abort(); }, ms);
+      return controller.signal;
+    };
+  }
+
+  var STALL_MS = 15000;
+  var failed = [];
+  var reported = false;
+  var ready = false;
+  window.addEventListener("error", function (e) {
+    var url = e.target && (e.target.src || e.target.href);
+    if (url) { failed.push(url.replace(location.origin, "")); report("file failed to load"); }
+  }, true);
+  var timer = setTimeout(function () { report("page not ready after " + STALL_MS / 1000 + "s"); }, STALL_MS);
+  window.__bootDone = function () {
+    clearTimeout(timer);
+    ready = true;
+    var note = document.getElementById("boot-note");
+    if (note) note.remove();
+  };
+
+  function report(reason) {
+    if (reported || ready) return;
+    reported = true;
+    var loaded = performance.getEntriesByType("resource").map(function (r) {
+      return r.name.replace(location.origin, "").split("?")[0] + "=" + (r.transferSize || 0) + "b/" + Math.round(r.duration) + "ms";
+    });
+    var line = new Date().toISOString() + " ERROR [boot] " + reason + " failed=" + JSON.stringify(failed)
+      + " loaded=" + JSON.stringify(loaded) + " online=" + navigator.onLine;
+    // logger.js sends this on the next page load that works: right now the
+    // connection to the server is most likely the thing that is broken.
+    try {
+      var unsent = JSON.parse(localStorage.getItem("webvideochat.unsent") || "[]");
+      unsent.push(line);
+      localStorage.setItem("webvideochat.unsent", JSON.stringify(unsent.slice(-500)));
+    } catch (e) { /* storage blocked */ }
+    showNote();
+  }
+
+  function showNote() {
+    if (ready) return;
+    if (!document.body) { document.addEventListener("DOMContentLoaded", showNote); return; }
+    var ru = /^(ru|be|uk)/.test(navigator.language || "");
+    var note = document.createElement("div");
+    note.id = "boot-note";
+    note.style.cssText = "position:fixed;z-index:9999;left:12px;right:12px;top:12px;padding:14px;border-radius:12px;"
+      + "background:#7f1d1d;color:#fff;font:16px/1.4 -apple-system,system-ui,sans-serif;text-align:center";
+    note.textContent = ru
+      ? "Страница загрузилась не полностью. Похоже, сеть обрывает соединение. Обнови страницу или попробуй другую сеть: Wi-Fi вместо мобильной или наоборот. "
+      : "The page did not load completely. Your network seems to cut the connection. Reload, or try another network: Wi-Fi instead of mobile data or the other way round. ";
+    var btn = document.createElement("button");
+    btn.textContent = ru ? "Обновить" : "Reload";
+    btn.onclick = function () { location.reload(); };
+    note.appendChild(btn);
+    document.body.appendChild(note);
+  }
+})();
+</script>
+  <link rel="stylesheet" href="/video-chat/css/styles.css">
+</head>
+<body>
+  <main class="call" id="call-root">
+    <section class="stage" id="stage">
+      <video id="remote" autoplay playsinline webkit-playsinline></video>
+      <!-- Remote audio plays through a dedicated element so it keeps going
+           when Safari is backgrounded / PiP is closed (iOS suspends video in
+           the background but lets an audio element continue). -->
+      <audio id="remote-audio" autoplay></audio>
+      <video id="local" class="local" autoplay playsinline webkit-playsinline muted defaultMuted></video>
+      <div id="banner" class="banner hidden">
+        <span class="banner-text" id="banner-text"></span>
+        <button type="button" class="banner-action" id="banner-action" hidden></button>
+      </div>
+      <div class="peer-status" id="peer-status" aria-hidden="true">
+        <span class="badge" id="peer-mic-off" hidden title="Peer microphone off"><span class="ico" data-icon="micOff"></span></span>
+        <span class="badge" id="peer-cam-off" hidden title="Peer camera off"><span class="ico" data-icon="videoOff"></span></span>
+      </div>
+      <div class="stats-overlay" id="stats-overlay" hidden></div>
+    </section>
+
+    <aside id="chat" class="chat" aria-hidden="true">
+      <div class="chat-header">
+        <span data-i18n="ctl.chat">Chat</span>
+        <button id="btn-chat-close" type="button" aria-label="Close" class="chat-close">×</button>
+      </div>
+      <div class="log" id="chat-log"></div>
+      <form id="chat-form">
+        <input id="chat-input" type="text" autocomplete="off" data-i18n-attr="placeholder:chat.placeholder">
+        <button type="submit" aria-label="Send"><span class="ico" data-icon="send"></span></button>
+      </form>
+    </aside>
+
+    <nav class="controls" aria-label="Call controls">
+      <button id="btn-mute"   type="button" aria-pressed="false"><span class="ico" data-icon="mic"></span><span class="lbl" data-i18n="ctl.mute">Mute</span></button>
+      <button id="btn-cam"    type="button" aria-pressed="false"><span class="ico" data-icon="video"></span><span class="lbl" data-i18n="ctl.camera">Camera</span></button>
+      <button id="btn-flip-cam" type="button" hidden><span class="ico" data-icon="flipCamera"></span><span class="lbl" data-i18n="ctl.flipCamera">Flip</span></button>
+      <button id="btn-share"  type="button" aria-pressed="false"><span class="ico" data-icon="monitor"></span><span class="lbl" data-i18n="ctl.share">Share</span></button>
+      <button id="btn-chat"   type="button" aria-pressed="false"><span class="ico" data-icon="chat"></span><span class="lbl" data-i18n="ctl.chat">Chat</span><span class="chat-badge" id="chat-badge" hidden></span></button>
+      <button id="btn-fit"    type="button" aria-pressed="false" title="Fit / Fill"><span class="ico" data-icon="fitFill"></span><span class="lbl" data-i18n="ctl.fill">Fill</span></button>
+      <button id="btn-fullscreen" type="button" aria-pressed="false" title="Fullscreen"><span class="ico" data-icon="fullscreen"></span><span class="lbl" data-i18n="ctl.fullscreen">Fullscreen</span></button>
+      <button id="btn-settings" type="button"><span class="ico" data-icon="settings"></span><span class="lbl" data-i18n="ctl.settings">Settings</span></button>
+      <button id="btn-hangup" type="button" class="danger"><span class="ico" data-icon="phone"></span><span class="lbl" data-i18n="ctl.hangup">Hang up</span></button>
+    </nav>
+
+    <div id="join-overlay" class="modal-backdrop">
+      <div class="modal" style="text-align:center;max-width:24rem">
+        <div class="lang-switch" id="lang-switch" aria-label="Language">
+          <button type="button" data-lang="en">EN</button>
+          <button type="button" data-lang="ru">RU</button>
+        </div>
+        <h2 id="join-title" data-i18n="join.title">Ready to join?</h2>
+        <p id="join-body" data-i18n="join.body">We'll ask for camera and microphone permission, then connect you.</p>
+        <div class="actions" id="join-actions" style="justify-content:center">
+          <button id="btn-join" type="button" disabled data-i18n="join.button">Join call</button>
+        </div>
+        <button id="btn-by-link" type="button" disabled class="link-button" data-i18n="link.start">Does not connect? Call by link</button>
+        <div class="app-version"></div>
+      </div>
+    </div>
+    <div id="link-modal" class="modal-backdrop" hidden>
+      <div class="modal">
+        <h2 data-i18n="link.title">Call by link</h2>
+        <p id="link-text"></p>
+        <div class="actions">
+          <button id="link-send" type="button"></button>
+          <button id="link-cancel" type="button" class="secondary" data-i18n="link.cancel">Cancel</button>
+        </div>
+        <label id="link-reply-row"><span data-i18n="link.pasteReply">Or paste the reply here</span><br>
+          <input id="link-reply" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+        </label>
+      </div>
+    </div>
+    <div id="settings-modal" class="modal-backdrop" hidden>
+      <div class="modal">
+        <div class="lang-switch" id="settings-lang" aria-label="Language">
+          <button type="button" data-lang="en">EN</button>
+          <button type="button" data-lang="ru">RU</button>
+        </div>
+        <h2 data-i18n="settings.title">Settings</h2>
+        <p class="settings-room"><span data-i18n="settings.room">Room</span>: <strong id="settings-room-name"></strong> <span class="app-version"></span></p>
+        <label><span data-i18n="settings.camera">Camera</span><br>
+          <select id="select-camera"></select>
+        </label>
+        <br><br>
+        <label><span data-i18n="settings.mic">Microphone</span><br>
+          <select id="select-mic"></select>
+        </label>
+        <br><br>
+        <label><span data-i18n="settings.quality">Video quality</span><br>
+          <select id="select-quality">
+            <option value="auto"   data-i18n="settings.quality.auto">HD Auto (720p)</option>
+            <option value="fullhd" data-i18n="settings.quality.fullhd">Full HD (1080p)</option>
+            <option value="medium" data-i18n="settings.quality.medium">Medium (480p)</option>
+            <option value="low"    data-i18n="settings.quality.low">Low (240p)</option>
+          </select>
+        </label>
+        <p class="settings-hint" data-i18n="settings.quality.hint">Lower = less traffic. Auto adapts to network.</p>
+        <br>
+        <label><span data-i18n="settings.path">Connection</span><br>
+          <select id="select-path">
+            <option value="auto" data-i18n="settings.path.auto">Automatic</option>
+            <option value="relay" data-i18n="settings.path.relay">Without our server (check)</option>
+          </select>
+        </label>
+        <p class="settings-hint" data-i18n="settings.path.hint">Applies to the next call.</p>
+        <br>
+        <label class="settings-checkbox" id="flip-main-row" hidden>
+          <input type="checkbox" id="toggle-flip-main">
+          <span data-i18n="settings.flipMainOnly">Flip only main back camera</span>
+        </label>
+        <label class="settings-checkbox">
+          <input type="checkbox" id="toggle-stats">
+          <span data-i18n="settings.stats">Show connection stats</span>
+        </label>
+        <br><br>
+        <div class="actions" style="justify-content:flex-start">
+          <button id="btn-download-logs" type="button" class="secondary" data-i18n="settings.downloadLogs">Download logs</button>
+          <button id="btn-clear-logs" type="button" class="secondary" data-i18n="settings.clearLogs">Clear logs</button>
+        </div>
+        <div class="actions">
+          <button id="settings-close" type="button" class="secondary" data-i18n="settings.close">Close</button>
+        </div>
+      </div>
+    </div>
+    <div id="https-modal" class="modal-backdrop" hidden>
+      <div class="modal">
+        <h2 data-i18n="modal.https.title">HTTPS required</h2>
+        <p data-i18n="modal.https.body">Safari refuses to access the camera over plain HTTP.</p>
+      </div>
+    </div>
+    <div id="perm-modal" class="modal-backdrop" hidden>
+      <div class="modal">
+        <h2 data-i18n="modal.perm.title">Allow camera & microphone</h2>
+        <p data-i18n="modal.perm.iphone">On iPhone: Settings → Safari → Camera/Microphone → Allow for this site.</p>
+        <p data-i18n="modal.perm.desktop">On desktop: click the camera icon in the address bar and allow.</p>
+        <div class="actions">
+          <button id="perm-retry" type="button" data-i18n="modal.perm.retry">Try again</button>
+        </div>
+      </div>
+    </div>
+    <div id="ended-modal" class="modal-backdrop" hidden>
+      <div class="modal">
+        <h2 data-i18n="modal.ended.title">Call ended</h2>
+        <p id="ended-body" data-i18n="modal.ended.bodyPeerLeft">The other person left the call.</p>
+        <div class="actions">
+          <button id="ended-rejoin" type="button" data-i18n="modal.ended.rejoin">Rejoin</button>
+          <button id="ended-home" type="button" class="secondary" data-i18n="modal.ended.home">Back to home</button>
+        </div>
+      </div>
+    </div>
+    <div id="full-modal" class="modal-backdrop" hidden>
+      <div class="modal">
+        <h2 data-i18n="modal.full.title">Room is full</h2>
+        <p data-i18n="modal.full.body">This call is between two other people.</p>
+        <div class="actions">
+          <button id="full-dismiss" type="button" class="secondary" data-i18n="modal.full.dismiss">Dismiss</button>
+          <button id="full-home" type="button" data-i18n="modal.full.start">Start a new call</button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script type="module" src="/video-chat/js/ui.js"></script>
+</body>
+</html>
