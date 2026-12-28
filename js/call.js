@@ -55,6 +55,7 @@ export class Call extends EventTarget {
     super();
     this.device = device;
     this.checks = 0;
+    this.describing = null; // promise: the last description of the other side is being applied
     this.answered = [];
     this.theirs = null; // fingerprints of the page we are connected to
     this.checkedWith = null; // those the code on the screen is about
@@ -482,9 +483,15 @@ export class Call extends EventTarget {
 
   _wireDataChannel(channel, { opener }) {
     let check = null;
-    channel.addEventListener("open", () => {
-      check = this._startCheck(channel, opener);
+    const early = [];
+    channel.addEventListener("open", async () => {
       this.dispatchEvent(new CustomEvent("chat-open"));
+      // It can open while the browser is still writing down who is there: then
+      // there is nobody to check yet, or still the one before.
+      try { await this.describing; } catch { return; }
+      if (!this.pc || channel.readyState !== "open") return;
+      check = this._startCheck(channel, opener);
+      for (const msg of early.splice(0)) check?.receive(msg);
     });
     channel.addEventListener("message", (e) => {
       let msg;
@@ -497,7 +504,8 @@ export class Call extends EventTarget {
       } else if (msg.kind === "state") {
         this.dispatchEvent(new CustomEvent("peer-state", { detail: msg }));
       } else if (msg.kind === "check") {
-        check?.receive(msg);
+        if (check) check.receive(msg);
+        else early.push(msg);
       } else if (msg.kind === "signal") {
         this.dispatchEvent(new CustomEvent("signal", { detail: msg.msg }));
       } else if (msg.kind === "bye") {
@@ -545,6 +553,12 @@ export class Call extends EventTarget {
     catch { return false; }
   }
 
+  /** True: it is another page now. */
+  _describeTheirs(sdp) {
+    this.describing = this.pc.setRemoteDescription(sdp).then(() => this._noticeNewPage());
+    return this.describing;
+  }
+
   /**
    * After every description of the other side. True: it is another page now (a
    * reload, a crash), and the code on the screen was about the old one.
@@ -567,8 +581,7 @@ export class Call extends EventTarget {
     // servers the other one can become the host and brings another. With two
     // there are two checks, and each side shows the code of whichever came last.
     if (this.dataChannel?.readyState === "connecting") this.dataChannel.close();
-    await this.pc.setRemoteDescription(sdp);
-    this._noticeNewPage();
+    await this._describeTheirs(sdp);
     if (this.pendingIce.length) {
       log(`[ice] flushing ${this.pendingIce.length} buffered candidate(s)`);
       for (const c of this.pendingIce) {
@@ -590,10 +603,11 @@ export class Call extends EventTarget {
 
   async handleAnswer(sdp) {
     log("[sig] answer received");
-    await this.pc.setRemoteDescription(sdp);
     // The page of the other side has crashed: nobody has closed the old channel,
-    // it looks open, and there is no one at its end.
-    if (this._noticeNewPage() && this.dataChannel?.readyState === "open") {
+    // it looks open, and there is no one at its end. Looked at now: a new one can
+    // open before the next line is over.
+    const wasOpen = this.dataChannel?.readyState === "open";
+    if (await this._describeTheirs(sdp) && wasOpen) {
       this.dataChannel.close();
       this._openChannel();
     }
