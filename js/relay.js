@@ -70,7 +70,7 @@ class PublicServer {
     Object.assign(this, options, { topic, onReady, canSpare, ready: false, stopped: false, failures: 0, drops: 0, unlogged: 0 });
     this.host = new URL(this.url).host;
     this.notes = new Set();
-    this.onPayload = (payload) => { this.unansweredSince = null; onPayload(payload); };
+    this.onPayload = (payload) => { this.unansweredSince = null; onPayload(payload, this); };
     this._connect();
   }
 
@@ -269,6 +269,7 @@ export class RelaySignaling extends EventTarget {
     this.greeted = null; // page id of somebody we answer, not our peer yet
     this.exchanges = new Map(); // by page id: numbering must survive losing and finding the same page
     this.servers = [];
+    this.broughtBy = null; // the public server that was the quickest with the last message about the call
     this.lastHello = new Map(); // by page id: the number of the newest hello
     this.strangers = new Map(); // by page id: when first heard
     this.seen = new Set();
@@ -292,7 +293,7 @@ export class RelaySignaling extends EventTarget {
     if (this.stopped) return;
     this.openedAt = Date.now();
     this.envelope = new Envelope(relayKey, topic, this);
-    const handlers = { onPayload: (payload) => this._receive(payload), onReady: () => this._hello(), canSpare: (s) => this._canSpare(s) };
+    const handlers = { onPayload: (payload, server) => this._receive(payload, server), onReady: () => this._hello(), canSpare: (s) => this._canSpare(s) };
     this.servers = this.serverList.map((s) => new (s.type === "nostr" ? NostrServer : MqttServer)(s, topic, handlers));
     this.tickedAt = this.dropsLoggedAt = Date.now();
     this.timer = setInterval(() => this._tick(), TICK_MS);
@@ -348,7 +349,7 @@ export class RelaySignaling extends EventTarget {
     await Promise.all(this.servers.map((s) => s.publish(payload).catch(() => {})));
   }
 
-  async _receive(payload) {
+  async _receive(payload, server) {
     if (payload.length > MAX_PAYLOAD_BYTES) return;
     // Every server brings the same message. Remembered only once it is opened:
     // anyone can publish there.
@@ -363,7 +364,11 @@ export class RelaySignaling extends EventTarget {
     else if (msg.type === "hello") this._onHello(msg);
     else if (msg.to !== this.pageId || msg.from !== this.peer?.pageId) return;
     else if (msg.type === "bye") this._emit("peer-bye");
-    else if (msg.type === "signal") this._inOrder(msg);
+    else if (msg.type === "signal") {
+      // The first to bring it; the others bring the same a moment later.
+      if (server) this.broughtBy = { host: server.host, network: server.type === "nostr" ? "Nostr" : "MQTT" };
+      this._inOrder(msg);
+    }
     else if (msg.type === "again" && isCount(msg.seq)) for (let i = msg.seq; i < this.exchange.sent.length; i++) this._sendBatch(i);
   }
 

@@ -265,7 +265,8 @@ button.danger    { background: var(--danger); }
   font-size: 0.75rem;
   line-height: 1.4;
   pointer-events: none;
-  white-space: pre;
+  white-space: pre-wrap;
+  max-width: min(34rem, calc(100% - 2rem));
 }
 .stats-overlay[hidden] { display: none; }
 

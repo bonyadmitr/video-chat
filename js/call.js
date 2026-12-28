@@ -1,5 +1,6 @@
 import { log, warn } from "/video-chat/js/logger.js";
 import { Check, fingerprints } from "/video-chat/js/check.js";
+import { isRelay, selectedPair } from "/video-chat/js/route.js";
 
 // Video-quality presets. `constraints` are passed to track.applyConstraints,
 // `maxBitrate` is set on the RTCRtpSender encoding parameters.
@@ -54,6 +55,7 @@ export class Call extends EventTarget {
     super();
     this.device = device;
     this.checks = 0;
+    this.answered = [];
     this.theirs = null; // fingerprints of the page we are connected to
     this.checkedWith = null; // those the code on the screen is about
     this.iceServers = iceServers;
@@ -282,6 +284,7 @@ export class Call extends EventTarget {
         // tls decides if a call from there can work at all. Safari names no
         // server, there the address of the relay tells which TURN it was.
         const url = e.candidate.url || e.url;
+        if (type === "srflx" || type === "relay") this.answered.push({ type, url, protocol: e.candidate.relayProtocol });
         if (type === "srflx") this._answered.add(url || "STUN (not named)");
         if (type === "relay") {
           this._answered.add(url ? `${url} (${e.candidate.relayProtocol || "?"})` : `TURN at ${e.candidate.address || "?"}`);
@@ -344,6 +347,7 @@ export class Call extends EventTarget {
     clearTimeout(this._gatheringTimer);
     this._localCandTypes = { host: 0, srflx: 0, relay: 0, prflx: 0 };
     this._answered = new Set(); // STUN and TURN servers that gave an address
+    this.answered = []; // the same as { type, url, protocol }
     this._unsentCandidates = 0;
   }
 
@@ -417,17 +421,8 @@ export class Call extends EventTarget {
     if (!this.pc || typeof this.pc.getStats !== "function") return false;
     try {
       const stats = await this.pc.getStats();
-      let pair;
-      const locals = new Map();
-      const remotes = new Map();
-      stats.forEach((r) => {
-        if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r;
-        else if (r.type === "local-candidate") locals.set(r.id, r);
-        else if (r.type === "remote-candidate") remotes.set(r.id, r);
-      });
-      if (!pair) return false;
-      return locals.get(pair.localCandidateId)?.candidateType === "relay"
-          || remotes.get(pair.remoteCandidateId)?.candidateType === "relay";
+      const { local, remote } = selectedPair(stats);
+      return isRelay(local) || isRelay(remote);
     } catch {
       return false;
     }
@@ -437,20 +432,11 @@ export class Call extends EventTarget {
     if (!this.pc || typeof this.pc.getStats !== "function") return;
     try {
       const stats = await this.pc.getStats();
-      let pair;
-      const locals = new Map();
-      const remotes = new Map();
-      stats.forEach((r) => {
-        if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r;
-        else if (r.type === "local-candidate") locals.set(r.id, r);
-        else if (r.type === "remote-candidate") remotes.set(r.id, r);
-      });
+      const { pair, local: l, remote: rem } = selectedPair(stats);
       if (!pair) { log("[ice] connected, nominated pair not resolved yet"); return; }
-      const l = locals.get(pair.localCandidateId);
-      const rem = remotes.get(pair.remoteCandidateId);
       const rtt = pair.currentRoundTripTime != null
         ? Math.round(pair.currentRoundTripTime * 1000) + "ms" : "?";
-      const relayed = l?.candidateType === "relay" || rem?.candidateType === "relay";
+      const relayed = isRelay(l) || isRelay(rem);
       // When relayed, l.url is the TURN server the relay was allocated from
       // (cloudflare vs metered) — tells us which provider is actually carrying
       // the call.

@@ -147,6 +147,19 @@ export class Channels extends EventTarget {
       + ` publicServers=${this.relay.readyCount}/${this.relay.servers.length} peerOnPublic=${!!this.relay.peer}`;
   }
 
+  /** By what the two pages find each other now, and what else is connected. */
+  meeting() {
+    const { servers, broughtBy } = this.relay;
+    const publicServers = [["Nostr", "nostr"], ["MQTT", "mqtt"]].map(([network, type]) => {
+      const all = servers.filter((s) => s.type === type);
+      return { network, up: all.filter((s) => s.ready).map((s) => s.host), all: all.length };
+    });
+    const state = this.relayOnly ? "off" : this.isFull ? "full" : !this.joinedServer ? "lost" : this.server.hasPeer ? "both" : "alone";
+    // Between losing our server and leaving it send() already takes the other way.
+    const way = this.active !== "server" || this.joinedServer ? this.active : this.relay.peer ? "relay" : "none";
+    return { way, ourServer: { host: new URL(this.server.url).host, state }, publicServers, broughtBy };
+  }
+
   _finish(type, detail) {
     clearInterval(this.aloneTimer);
     clearTimeout(this.returnTimer);

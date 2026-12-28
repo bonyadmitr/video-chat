@@ -12,6 +12,7 @@ import { knownSecret, rememberRoom } from "/video-chat/js/rooms.js";
 import { newSecret, openRoom, secretFrom } from "/video-chat/js/secret.js";
 import { loadDevice, meetDevice } from "/video-chat/js/device.js";
 import { codeInWords } from "/video-chat/js/check.js";
+import { answeredBy, connectionLines, isNews, isRelay, routeOf, selectedPair } from "/video-chat/js/route.js";
 
 applyDom();
 applyIcons();
@@ -523,6 +524,7 @@ async function loadConfig(btnJoin) {
   function explain(why) {
     warn(`[call] ${why}: ${signaling.describe()} ${call.describe()}`);
     call.dumpIceStats(why);
+    logRoute();
   }
   function expectConnection() {
     if (connectTimer || call.pc?.connectionState === "connected") return;
@@ -555,6 +557,29 @@ async function loadConfig(btnJoin) {
     });
   }
 
+  // Everything but the way of the video. Before waiting for getStats(): a call
+  // that ends meanwhile has closed it all.
+  const connectionsNow = () => ({
+    answered: answeredBy(call.answered), meeting: signaling.meeting(), chat: call.dataChannel?.readyState,
+  });
+  const ROUTE_CHECK_MS = 5000;
+  let routeTimer = null;
+  let lastRoute = { way: "", text: "", at: 0 };
+  async function logRoute() {
+    if (!call.pc) return;
+    const now = connectionsNow();
+    try { now.route = routeOf(await call.pc.getStats()); } catch { return; }
+    const { inUse, spare, answered } = connectionLines(now, (key) => t(key, "en"));
+    const line = {
+      way: JSON.stringify([now.route, now.chat, now.meeting.way]),
+      text: `${inUse.join("; ")} | spare: ${spare.join("; ") || "-"} | answered: ${answered.join("; ")}`,
+      at: Date.now(),
+    };
+    if (!isNews(lastRoute, line, line.at)) return;
+    lastRoute = line;
+    log("[route]", line.text);
+  }
+
   let healthTimer = null;
   // Centralised teardown — clear every timer we own. Called from peer-left,
   // hangup, replaced, and beforeunload so timers don't fire on a torn-down
@@ -564,6 +589,7 @@ async function loadConfig(btnJoin) {
     clearTimeout(codeTimer);
     if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
     if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
+    clearInterval(routeTimer);
     if (peerLostTimer) { clearInterval(peerLostTimer); peerLostTimer = null; }
     if (typeof keepaliveTimer !== "undefined") clearInterval(keepaliveTimer);
     if (typeof turnRefreshTimer !== "undefined") clearInterval(turnRefreshTimer);
@@ -589,21 +615,18 @@ async function loadConfig(btnJoin) {
   let _prevInboundFrames = -1, _prevBytes = 0, _prevAudioBytes = 0, _stalls = 0;
   async function pollHealth() {
     if (peerEnded || !call.pc || typeof call.pc.getStats !== "function") return;
-    let inV, inA, outV, pair;
-    const locals = new Map(), remotes = new Map();
+    let inV, inA, outV, chosen;
     try {
       const stats = await call.pc.getStats();
       stats.forEach((r) => {
         if (r.type === "inbound-rtp" && r.kind === "video") inV = r;
         else if (r.type === "inbound-rtp" && r.kind === "audio") inA = r;
         else if (r.type === "outbound-rtp" && r.kind === "video") outV = r;
-        else if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r;
-        else if (r.type === "local-candidate") locals.set(r.id, r);
-        else if (r.type === "remote-candidate") remotes.set(r.id, r);
       });
+      chosen = selectedPair(stats);
     } catch (err) { warn("[health] getStats failed", err); return; }
-    const lt = pair ? locals.get(pair.localCandidateId)?.candidateType : null;
-    const rt = pair ? remotes.get(pair.remoteCandidateId)?.candidateType : null;
+    const { pair, local, remote } = chosen;
+    const lt = local?.candidateType, rt = remote?.candidateType;
     const rtt = pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) + "ms" : "?";
     const frames = inV?.framesDecoded ?? inV?.framesReceived;
     const bytes = inV?.bytesReceived ?? 0;
@@ -620,7 +643,7 @@ async function loadConfig(btnJoin) {
       + ` cam{ready=${lct?.readyState || "?"} muted=${lct?.muted}}`
       + ` rmt{muted=${rct?.muted}}`);
     health.checks++;
-    if (lt === "relay" || rt === "relay") health.overTurn++;
+    if (isRelay(local) || isRelay(remote)) health.overTurn++;
     if (lt) health.path = `${lt}/${rt}`;
     health.lost = inV?.packetsLost ?? health.lost;
     // With their camera off or our page hidden few frames are no news.
@@ -662,6 +685,8 @@ async function loadConfig(btnJoin) {
     _prevInboundFrames = -1; _prevBytes = 0; _stalls = 0;
     health.since ||= Date.now();
     healthTimer = setInterval(pollHealth, 15_000);
+    routeTimer = setInterval(logRoute, ROUTE_CHECK_MS);
+    setTimeout(logRoute, 1000); // the browser names the pair a moment after "connected"
   }
   call.addEventListener("connection-state", (e) => {
     if (peerEnded) return;
@@ -1439,14 +1464,11 @@ async function loadConfig(btnJoin) {
   let statsTimer = null;
   async function tickStats() {
     if (!call.pc || typeof call.pc.getStats !== "function") return;
-    let inboundVideo, candidatePair;
-    try {
-      const stats = await call.pc.getStats();
-      stats.forEach((r) => {
-        if (r.type === "inbound-rtp" && r.kind === "video") inboundVideo = r;
-        if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") candidatePair = r;
-      });
-    } catch (err) { return; }
+    let stats, inboundVideo;
+    try { stats = await call.pc.getStats(); } catch { return; }
+    if (!call.pc) return; // hung up meanwhile
+    stats.forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "video") inboundVideo = r; });
+    const candidatePair = selectedPair(stats).pair;
     const rtt = candidatePair?.currentRoundTripTime != null
       ? Math.round(candidatePair.currentRoundTripTime * 1000) + " ms"
       : "—";
@@ -1465,7 +1487,10 @@ async function loadConfig(btnJoin) {
     const w = inboundVideo?.frameWidth ?? "—";
     const h = inboundVideo?.frameHeight ?? "—";
     const fps = inboundVideo?.framesPerSecond ?? "—";
+    const lists = connectionLines({ ...connectionsNow(), route: routeOf(stats) }, t);
     statsOverlay.textContent =
+      Object.entries(lists).filter(([, lines]) => lines.length)
+        .map(([name, lines]) => `${t(`stats.${name}`)}\n${lines.join("\n")}\n\n`).join("") +
       `RTT: ${rtt}\n` +
       `Bitrate: ${kbps}\n` +
       `Resolution: ${w}×${h} @ ${fps}\n` +
