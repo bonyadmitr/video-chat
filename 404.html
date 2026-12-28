@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-LlKq7ZCZ3ZX0muo3wkPMHEcaADc18ua4vfUmF5Jgzfg='; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://webvideochat-lfyx.onrender.com wss://webvideochat-lfyx.onrender.com wss://nostrelay.circum.space wss://relay.mostro.network wss://relay.guggero.org wss://relay.snort.social wss://relay.nostr.com wss://nostr.bitcoiner.social wss://relay.primal.net wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>Call — webVideoChat</title>
@@ -42,6 +44,7 @@
     });
     var line = new Date().toISOString() + " ERROR [boot] " + reason + " failed=" + JSON.stringify(failed)
       + " loaded=" + JSON.stringify(loaded) + " online=" + navigator.onLine;
+    line = line.replace(/([#&][kia]=)[\w-]+/g, "$1…"); // the key to the room
     // logger.js sends this on the next page load that works: right now the
     // connection to the server is most likely the thing that is broken.
     try {
@@ -122,15 +125,17 @@
     </nav>
 
     <div id="join-overlay" class="modal-backdrop">
-      <div class="modal" style="text-align:center;max-width:24rem">
+      <div class="modal join">
         <div class="lang-switch" id="lang-switch" aria-label="Language">
           <button type="button" data-lang="en">EN</button>
           <button type="button" data-lang="ru">RU</button>
         </div>
         <h2 id="join-title" data-i18n="join.title">Ready to join?</h2>
         <p id="join-body" data-i18n="join.body">We'll ask for camera and microphone permission, then connect you.</p>
-        <div class="actions" id="join-actions" style="justify-content:center">
+        <div class="actions" id="join-actions">
+          <button id="btn-send-link" type="button" hidden data-i18n="status.shareLink">Share link</button>
           <button id="btn-join" type="button" disabled data-i18n="join.button">Join call</button>
+          <button id="btn-new-link" type="button" hidden data-i18n="room.makeLink">Make a new link</button>
         </div>
         <button id="btn-by-link" type="button" disabled class="link-button" data-i18n="link.start">Does not connect? Call by link</button>
         <div class="app-version"></div>
@@ -157,6 +162,9 @@
         </div>
         <h2 data-i18n="settings.title">Settings</h2>
         <p class="settings-room"><span data-i18n="settings.room">Room</span>: <strong id="settings-room-name"></strong> <span class="app-version"></span></p>
+        <p class="settings-code"><span data-i18n="code.title">Code of this call</span>:<br><strong id="call-code"></strong></p>
+        <p class="settings-hint" data-i18n="code.hint"></p>
+        <br>
         <label><span data-i18n="settings.camera">Camera</span><br>
           <select id="select-camera"></select>
         </label>
@@ -192,7 +200,7 @@
           <span data-i18n="settings.stats">Show connection stats</span>
         </label>
         <br><br>
-        <div class="actions" style="justify-content:flex-start">
+        <div class="actions">
           <button id="btn-download-logs" type="button" class="secondary" data-i18n="settings.downloadLogs">Download logs</button>
           <button id="btn-clear-logs" type="button" class="secondary" data-i18n="settings.clearLogs">Clear logs</button>
         </div>
@@ -214,6 +222,16 @@
         <p data-i18n="modal.perm.desktop">On desktop: click the camera icon in the address bar and allow.</p>
         <div class="actions">
           <button id="perm-retry" type="button" data-i18n="modal.perm.retry">Try again</button>
+        </div>
+      </div>
+    </div>
+    <div id="alarm-modal" class="modal-backdrop alarm" hidden>
+      <div class="modal">
+        <h2 id="alarm-title"></h2>
+        <p id="alarm-body"></p>
+        <div class="actions">
+          <button id="alarm-end" type="button" class="danger" data-i18n="alarm.end">End the call</button>
+          <button id="alarm-stay" type="button" class="secondary" data-i18n="alarm.stay">Stay</button>
         </div>
       </div>
     </div>

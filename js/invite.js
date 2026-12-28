@@ -1,3 +1,5 @@
+import { fromBase64, toBase64 } from "/video-chat/js/bytes.js";
+
 // A call set up by two links sent through any messenger, with no server at
 // all: the invitation carries one side's connection data, the reply the
 // other's. The data sits after "#", which browsers never send to a server.
@@ -23,14 +25,11 @@ export async function pack(data) {
   const plain = new TextEncoder().encode(JSON.stringify(data));
   const zip = typeof CompressionStream !== "undefined";
   const bytes = zip ? await pump(plain, new CompressionStream("deflate-raw")) : plain;
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return (zip ? "z" : "j") + btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return (zip ? "z" : "j") + toBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
 export async function unpack(code) {
-  const binary = atob(code.slice(1).replaceAll("-", "+").replaceAll("_", "/"));
-  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  const bytes = fromBase64(code.slice(1).replaceAll("-", "+").replaceAll("_", "/"));
   const plain = code[0] === "z" ? await pump(bytes, new DecompressionStream("deflate-raw")) : bytes;
   return JSON.parse(new TextDecoder().decode(plain));
 }

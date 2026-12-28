@@ -1,11 +1,12 @@
 import { log } from "/video-chat/js/logger.js";
-import { getDeviceId, Signaling } from "/video-chat/js/signaling.js";
+import { Signaling } from "/video-chat/js/signaling.js";
 import { RelaySignaling } from "/video-chat/js/relay.js";
 
 // Our server is new to a page that has just started, or gone for a moment:
 // not a reason yet to leave it. Coming back to it takes as long, so that a
 // server that flickers does not throw the call from path to path.
 const SERVER_GRACE_MS = 10_000;
+const FULL_PATIENCE_MS = 15_000;
 const SIGNALS = ["offer", "answer", "ice", "renegotiate"];
 
 /**
@@ -18,18 +19,22 @@ const SIGNALS = ["offer", "answer", "ice", "renegotiate"];
  * both come to the same answer.
  */
 export class Channels extends EventTarget {
-  constructor(url, { getIce, relayOnly = false, relayServers, graceMs = SERVER_GRACE_MS }) {
+  constructor(url, { device, getIce, relayOnly = false, relayServers, graceMs = SERVER_GRACE_MS, fullRetryMs = 30_000 }) {
     super();
-    Object.assign(this, { relayOnly, graceMs });
+    Object.assign(this, { relayOnly, graceMs, fullRetryMs });
     this.active = "server";
     this.joinedServer = null; // detail of the last "joined", while connected
-    this.deviceId = getDeviceId();
-    this.server = new Signaling(url, { autoConnect: false });
+    this.device = device;
+    this.callDevice = null; // see holdPeer
+    this.server = new Signaling(url, {
+      device,
+      accepts: (deviceId) => !this.callDevice || deviceId === this.callDevice,
+    });
     this.relay = new RelaySignaling({
-      deviceId: this.deviceId, servers: relayServers,
+      device, servers: relayServers,
       // Two people talking over our server do not take a third one from here.
-      accepts: (deviceId) => this.active !== "server" || !this.serverPeer || this._hasServer() === false
-        || !this.serverPeerId || deviceId === this.serverPeerId,
+      accepts: (deviceId) => (this.callDevice ? deviceId === this.callDevice
+        : this.active !== "server" || !this.serverPeer || this._hasServer() === false || deviceId === this.serverPeerId),
       getState: () => ({ server: this._hasServer(), ...getIce() }),
     });
     this._listenToServer();
@@ -48,31 +53,47 @@ export class Channels extends EventTarget {
       this.joinedServer = detail;
       this.joinedAt = Date.now();
       this.wasJoined = true;
-      this._peerOnServer(detail.hasPeer);
+      this._peerOnServer(detail.hasPeer, detail.deviceId);
       if (!this.relay.peer) this.active = "server";
       if (this.active === "server") this._emit("joined", detail);
     });
     on("peer-joined", (detail) => {
-      this._peerOnServer(true);
+      this._peerOnServer(true, detail.deviceId);
       if (this.active === "server") this._emit("peer-joined", detail);
     });
     // While the call is on the public servers, whoever comes to our server or
     // leaves it can be a third person.
     on("peer-left", (detail) => {
       this._peerOnServer(false);
-      if (this.active === "server") this._emit("peer-left", detail);
+      if (this.active === "server") this._emit("peer-left", { ...detail, byServer: true });
     });
     for (const type of SIGNALS) {
       on(type, (detail) => {
         if (this.active === "relay" && detail.deviceId !== this.relay.peer?.deviceId) return;
-        if (this.active === "server") this.serverPeerId = detail.deviceId;
         this.replyVia = "server";
-        this._emit(type, detail);
+        this._signal(detail);
       });
     }
     on("replaced", (detail) => this._finish("replaced", detail));
+    on("stranger", () => this._stranger());
     on("room-full", (detail) => {
-      if (this.active === "server") this._finish("room-full", detail);
+      // Our connection blinked, and somebody else took the seat. The person we
+      // talk to is still there, on the public servers.
+      if (this.callDevice) {
+        this._stranger();
+        this.returnTimer = setTimeout(() => {
+          this.server.shouldReconnect = true;
+          this.server.connect();
+        }, this.fullRetryMs);
+        return;
+      }
+      if (this.active !== "server") return;
+      // The server can be wrong, or lie: if the other person is on the public
+      // ones, they show up there now.
+      this.isFull = true;
+      clearInterval(this.aloneTimer);
+      this._emit("room-full", detail);
+      this.returnTimer = setTimeout(() => { if (!this.relay.peer && !this.callDevice) this.relay.stop(); }, FULL_PATIENCE_MS);
     });
   }
 
@@ -91,9 +112,29 @@ export class Channels extends EventTarget {
     on("signal", (msg) => {
       if (!trusted() || !SIGNALS.includes(msg?.type)) return;
       this.replyVia = "relay";
-      this._emit(msg.type, msg);
+      this._signal({ ...msg, deviceId: this.relay.peer.deviceId });
     });
+    on("stranger", () => this._stranger());
     on("replaced", () => this._finish("replaced"));
+  }
+
+  _signal(msg) {
+    // The fingerprint of the connection came with it, signed by this device.
+    if (msg.type === "offer" || msg.type === "answer") this.describedBy = msg.deviceId;
+    this._emit(msg.type, msg);
+  }
+
+  /**
+   * The call is up: until it ends only the device it is with may come back.
+   * Before that a person may still change the phone for a laptop.
+   */
+  holdPeer() { this.callDevice ??= this.describedBy ?? null; }
+
+  /** Once is enough: whoever has the link could cover the screen for ever. */
+  _stranger() {
+    if (!this.callDevice || this.strangerSeen) return;
+    this.strangerSeen = true;
+    this._emit("stranger");
   }
 
   _emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
@@ -108,22 +149,23 @@ export class Channels extends EventTarget {
 
   _finish(type, detail) {
     clearInterval(this.aloneTimer);
+    clearTimeout(this.returnTimer);
     this.relay.stop();
     this.server.close();
     this._emit(type, detail);
   }
 
-  _peerOnServer(here) {
+  _peerOnServer(here, deviceId = null) {
     this.replyVia = null; // whoever it was, they may be on another page now
     this.serverPeer = !!here;
-    if (!here) this.serverPeerId = null;
+    this.serverPeerId = deviceId;
     this.serverPeerAt = Date.now();
   }
 
   /** null: too early to say. */
   _hasServer() {
     const longSince = (time) => Date.now() - time >= this.graceMs;
-    if (this.relayOnly) return false;
+    if (this.relayOnly || this.isFull) return false;
     if (!this.joinedServer) {
       if (this.serverLostAt) return !longSince(this.serverLostAt);
       return longSince(this.startedAt) ? false : null;
@@ -155,7 +197,7 @@ export class Channels extends EventTarget {
     this.relay._hello(); // before the offer: they switch by it too
     log(`[path] ${path}: server here=${mine} there=${peer.server}`);
     const role = path === "server" ? this.joinedServer.role
-      : this.deviceId < peer.deviceId ? "host" : "guest";
+      : this.device.id < peer.deviceId ? "host" : "guest";
     this._emit("joined", { role, hasPeer: true });
   }
 
@@ -170,7 +212,7 @@ export class Channels extends EventTarget {
 
   connect() {
     this.startedAt = Date.now();
-    this.relay.join(this.room).catch((err) => log("[relay] not started:", err));
+    this.relay.join(this.room);
     if (!this.relayOnly) {
       this.server.join(this.room);
       this.server.connect();
@@ -191,13 +233,12 @@ export class Channels extends EventTarget {
     this.linkSend = send;
   }
 
-  get canSend() { return !!(this.joinedServer || this.relay.peer); }
+  get canSend() { return this.server.hasPeer || !!this.relay.peer; }
 
   /** Returns the way the message went, false if there was none. */
   send(msg) {
     if (this.active === "link") return this.linkSend(msg) && "the call itself";
-    // deviceId: the other side has to tell its peer from a third person.
-    const overServer = () => this.server.send({ ...msg, deviceId: this.deviceId }) && "server";
+    const overServer = () => this.server.send(msg) && "server";
     const overRelay = () => this.relay.signal(msg) && "public servers";
     // Back the way the last message came: after a reload the other side can be
     // on our server again while we still see its old page on the public ones.
@@ -206,6 +247,7 @@ export class Channels extends EventTarget {
 
   bye() {
     clearInterval(this.aloneTimer);
+    clearTimeout(this.returnTimer);
     this.relay.stop({ bye: true });
     this.server.bye();
   }

@@ -1,4 +1,5 @@
 import { log, warn } from "/video-chat/js/logger.js";
+import { Check, fingerprints } from "/video-chat/js/check.js";
 
 // Video-quality presets. `constraints` are passed to track.applyConstraints,
 // `maxBitrate` is set on the RTCRtpSender encoding parameters.
@@ -38,15 +39,23 @@ export const QUALITY_PRESETS = {
 };
 
 const SUMMARY_AFTER_MS = 10_000;
+const MAX_CHECKS = 10; // of one page; an honest call needs one, and one more after each reload
 
 // On a phone the browser and the system choose the microphone themselves, and
 // "iPhone Microphone" there is the right one, not a phone lying nearby.
 const isPhone = () => /iPhone|iPod|Android/.test(navigator.userAgent);
+/** For the log: the name can have the name of a person in it. */
+const kindOfMic = (label) => (!label ? "(unnamed)" : /iphone/i.test(label) ? "iPhone"
+  : /built-in|macbook|imac|встроенн/i.test(label) ? "built-in" : /virtual|blackhole/i.test(label) ? "virtual" : "another");
 const sameMic = (a, b) => (a.groupId ? a.groupId === b.groupId : a.deviceId === b.deviceId);
 
 export class Call extends EventTarget {
-  constructor({ iceServers, sendSignal }) {
+  constructor({ iceServers, sendSignal, device }) {
     super();
+    this.device = device;
+    this.checks = 0;
+    this.theirs = null; // fingerprints of the page we are connected to
+    this.checkedWith = null; // those the code on the screen is about
     this.iceServers = iceServers;
     this.sendSignal = sendSignal;
     this.pc = null;
@@ -96,8 +105,7 @@ export class Call extends EventTarget {
     }
 
     if (role === "host") {
-      this.dataChannel = this.pc.createDataChannel("chat");
-      this._wireDataChannel(this.dataChannel);
+      this._openChannel();
     }
 
     // Apply current quality preset to the freshly-created sender/track.
@@ -111,8 +119,7 @@ export class Call extends EventTarget {
     // The peer's reload kills the channel, and with it chat and mute badges.
     // And a page that began as a guest has none until now.
     if (!this.dataChannel || this.dataChannel.readyState === "closed") {
-      this.dataChannel = this.pc.createDataChannel("chat");
-      this._wireDataChannel(this.dataChannel);
+      this._openChannel();
     }
     // Without a video line in the offer the guest's camera would never reach a
     // host who has none.
@@ -200,7 +207,7 @@ export class Call extends EventTarget {
 
   _watchMicrophone() {
     const track = this.localStream.getAudioTracks()[0];
-    log("[call] microphone:", track?.label || "(unnamed)");
+    log("[call] microphone:", kindOfMic(track?.label));
     // On a phone a track ends when the page goes to the background, and only
     // recoverMedia, on return, may open it again.
     if (track && !isPhone()) track.onended = () => this.checkMicrophone();
@@ -227,7 +234,7 @@ export class Call extends EventTarget {
     const mics = await this._microphones();
     if (this.ended || !mics.length || track !== this.localStream.getAudioTracks()[0]) return;
     if (track.readyState !== "ended" && mics.some((d) => sameMic(active, d))) return;
-    log("[call] microphone lost:", track.label);
+    log("[call] microphone lost:", kindOfMic(track.label));
     if (active.groupId) this._lostMics.add(active.groupId);
     await this._openMicrophone(await this._pickMicrophone());
   }
@@ -329,7 +336,7 @@ export class Call extends EventTarget {
     });
     this.pc.addEventListener("datachannel", (e) => {
       this.dataChannel = e.channel;
-      this._wireDataChannel(this.dataChannel);
+      this._wireDataChannel(this.dataChannel, { opener: false });
     });
   }
 
@@ -462,8 +469,37 @@ export class Call extends EventTarget {
     }
   }
 
-  _wireDataChannel(channel) {
-    channel.addEventListener("open", () => this.dispatchEvent(new CustomEvent("chat-open")));
+  // Every check is a try for somebody in the middle to get two codes that are the
+  // same. So one connection is checked once, and there is a limit for all.
+  _startCheck(channel, opener) {
+    const theirs = fingerprints(this.pc.remoteDescription.sdp);
+    if (theirs === this.checkedWith) return null;
+    log("[check] started,", opener ? "we ask" : "they ask");
+    const report = (detail) => {
+      if (detail.code) this.checkedWith = theirs;
+      this.dispatchEvent(new CustomEvent("check", { detail }));
+    };
+    if (++this.checks > MAX_CHECKS) { report({ broken: "too many checks", tooMany: true }); return null; }
+    const check = new Check({
+      device: this.device, opener, theirs, report,
+      mine: fingerprints(this.pc.localDescription.sdp),
+      send: (msg) => { if (channel.readyState === "open") channel.send(JSON.stringify(msg)); },
+    });
+    check.start();
+    return check;
+  }
+
+  _openChannel() {
+    this.dataChannel = this.pc.createDataChannel("chat");
+    this._wireDataChannel(this.dataChannel, { opener: true });
+  }
+
+  _wireDataChannel(channel, { opener }) {
+    let check = null;
+    channel.addEventListener("open", () => {
+      check = this._startCheck(channel, opener);
+      this.dispatchEvent(new CustomEvent("chat-open"));
+    });
     channel.addEventListener("message", (e) => {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
@@ -474,6 +510,8 @@ export class Call extends EventTarget {
         this.dispatchEvent(new CustomEvent("peer-message", { detail: { text: msg.text } }));
       } else if (msg.kind === "state") {
         this.dispatchEvent(new CustomEvent("peer-state", { detail: msg }));
+      } else if (msg.kind === "check") {
+        check?.receive(msg);
       } else if (msg.kind === "signal") {
         this.dispatchEvent(new CustomEvent("signal", { detail: msg.msg }));
       } else if (msg.kind === "bye") {
@@ -521,10 +559,30 @@ export class Call extends EventTarget {
     catch { return false; }
   }
 
+  /**
+   * After every description of the other side. True: it is another page now (a
+   * reload, a crash), and the code on the screen was about the old one.
+   */
+  _noticeNewPage() {
+    const theirs = fingerprints(this.pc.remoteDescription.sdp);
+    const isNew = !!this.theirs && this.theirs !== theirs;
+    this.theirs = theirs;
+    if (isNew) {
+      this.checkedWith = null;
+      this.dispatchEvent(new CustomEvent("check", { detail: { restarted: true } }));
+    }
+    return isNew;
+  }
+
   async handleOffer(sdp) {
     log("[sig] offer received");
     if (!this.pc) await this.start({ role: this.role || "guest" });
+    // Who waited alone was the host and has made a channel; over the public
+    // servers the other one can become the host and brings another. With two
+    // there are two checks, and each side shows the code of whichever came last.
+    if (this.dataChannel?.readyState === "connecting") this.dataChannel.close();
     await this.pc.setRemoteDescription(sdp);
+    this._noticeNewPage();
     if (this.pendingIce.length) {
       log(`[ice] flushing ${this.pendingIce.length} buffered candidate(s)`);
       for (const c of this.pendingIce) {
@@ -547,6 +605,12 @@ export class Call extends EventTarget {
   async handleAnswer(sdp) {
     log("[sig] answer received");
     await this.pc.setRemoteDescription(sdp);
+    // The page of the other side has crashed: nobody has closed the old channel,
+    // it looks open, and there is no one at its end.
+    if (this._noticeNewPage() && this.dataChannel?.readyState === "open") {
+      this.dataChannel.close();
+      this._openChannel();
+    }
     if (this.pendingIce.length) {
       log(`[ice] flushing ${this.pendingIce.length} buffered candidate(s)`);
       for (const c of this.pendingIce) {

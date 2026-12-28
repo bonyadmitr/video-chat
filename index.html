@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-LlKq7ZCZ3ZX0muo3wkPMHEcaADc18ua4vfUmF5Jgzfg=' 'sha256-sFHhS6QGni2/rS5zbqcAaqaMHtWzPgZebJ/VBlKOUKQ='; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://webvideochat-lfyx.onrender.com wss://webvideochat-lfyx.onrender.com wss://nostrelay.circum.space wss://relay.mostro.network wss://relay.guggero.org wss://relay.snort.social wss://relay.nostr.com wss://nostr.bitcoiner.social wss://relay.primal.net wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>webVideoChat</title>
@@ -42,6 +44,7 @@
     });
     var line = new Date().toISOString() + " ERROR [boot] " + reason + " failed=" + JSON.stringify(failed)
       + " loaded=" + JSON.stringify(loaded) + " online=" + navigator.onLine;
+    line = line.replace(/([#&][kia]=)[\w-]+/g, "$1…"); // the key to the room
     // logger.js sends this on the next page load that works: right now the
     // connection to the server is most likely the thing that is broken.
     try {
@@ -103,9 +106,9 @@
 
     <div class="diagnostics" id="diag-wrap" hidden>
       <div class="recent-title" data-i18n="landing.diagnostics">Diagnostics</div>
-      <div class="actions" style="justify-content:center">
+      <div class="actions">
         <button id="diag-download" type="button" class="secondary" data-i18n="settings.downloadLogs">Download logs</button>
-        <button id="diag-clear" type="button" class="secondary" data-i18n="settings.clearLogs">Clear logs</button>
+        <button id="forget" type="button" class="secondary" data-i18n="landing.forget">Forget the rooms and the log</button>
       </div>
     </div>
     <div class="install" id="install" hidden>
@@ -124,6 +127,8 @@
     import { VERSION } from "/video-chat/js/version.js";
     import { isInstalled, keepInPhone } from "/video-chat/js/offline.js";
     import { roomFromText, roomUrl, serverUrl } from "/video-chat/js/site.js";
+    import { forgetRoom, forgetRooms, knownSecret, recentRooms } from "/video-chat/js/rooms.js";
+    import { newSecret } from "/video-chat/js/secret.js";
     applyDom();
     // Opened from the copy, the server may be asleep: it needs half a minute.
     fetch(serverUrl("/health"), { cache: "no-store" }).catch(() => {});
@@ -152,9 +157,13 @@
     document.getElementById("diag-download").addEventListener("click", () => {
       downloadLogs(`webvideochat-${new Date().toISOString().slice(0,19)}.log`);
     });
-    document.getElementById("diag-clear").addEventListener("click", () => {
+    document.getElementById("forget").addEventListener("click", () => {
+      if (!confirm(t("landing.forgetSure"))) return;
+      forgetRooms();
+      localStorage.removeItem("webvideochat.reply"); // a reply by link that nobody has taken
       clearLogs();
-      toast(t("status.logsCleared"));
+      renderRecent();
+      toast(t("landing.forgotten"));
     });
 
     const sw = document.getElementById("lang-switch");
@@ -185,32 +194,14 @@
         .slice(0, 64);
     }
 
-    // Recent rooms persisted in localStorage.
-    const RECENT_KEY = "webvideochat.recent";
-    const MAX_RECENT = 6;
-    function loadRecent() {
-      try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; }
-      catch { return []; }
-    }
-    function saveRecent(list) {
-      localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, MAX_RECENT)));
-    }
-    function pushRecent(name) {
-      const list = loadRecent().filter((n) => n !== name);
-      list.unshift(name);
-      saveRecent(list);
-    }
-    function removeRecent(name) {
-      saveRecent(loadRecent().filter((n) => n !== name));
-    }
     function renderRecent() {
       const wrap = document.getElementById("recent-wrap");
       const list = document.getElementById("recent-list");
-      const items = loadRecent();
+      const items = recentRooms();
       list.innerHTML = "";
       if (!items.length) { wrap.hidden = true; return; }
       wrap.hidden = false;
-      for (const name of items) {
+      for (const { name, secret } of items) {
         const chip = document.createElement("span");
         chip.className = "recent-item";
 
@@ -218,10 +209,7 @@
         open.type = "button";
         open.className = "recent-open";
         open.textContent = name;
-        open.addEventListener("click", () => {
-          pushRecent(name);
-          location.href = roomUrl(name);
-        });
+        open.addEventListener("click", () => { location.href = roomUrl(name, secret); });
 
         const del = document.createElement("button");
         del.type = "button";
@@ -230,7 +218,7 @@
         del.textContent = "×";
         del.addEventListener("click", (e) => {
           e.stopPropagation();
-          removeRecent(name);
+          forgetRoom(name);
           renderRecent();
         });
 
@@ -277,8 +265,7 @@
     });
 
     document.getElementById("new-call").addEventListener("click", () => {
-      const id = crypto.randomUUID();
-      location.href = roomUrl(id);
+      location.href = roomUrl(crypto.randomUUID(), newSecret());
     });
 
     document.getElementById("named-form").addEventListener("submit", (e) => {
@@ -288,8 +275,7 @@
       if (linked) { location.href = linked; return; }
       const slug = slugify(raw);
       if (!slug) return;
-      pushRecent(slug);
-      location.href = roomUrl(slug);
+      location.href = roomUrl(slug, knownSecret(slug) ?? newSecret());
     });
   </script>
 </body>

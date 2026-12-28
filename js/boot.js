@@ -35,6 +35,7 @@
     });
     var line = new Date().toISOString() + " ERROR [boot] " + reason + " failed=" + JSON.stringify(failed)
       + " loaded=" + JSON.stringify(loaded) + " online=" + navigator.onLine;
+    line = line.replace(/([#&][kia]=)[\w-]+/g, "$1…"); // the key to the room
     // logger.js sends this on the next page load that works: right now the
     // connection to the server is most likely the thing that is broken.
     try {

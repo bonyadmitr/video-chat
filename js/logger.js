@@ -6,7 +6,7 @@
 // bounded so a long call or many sessions can't OOM or blow the storage
 // quota.
 import { VERSION } from "/video-chat/js/version.js";
-import { roomFromAddress, serverUrl } from "/video-chat/js/site.js";
+import { serverUrl } from "/video-chat/js/site.js";
 
 const MAX_LINES = 2000;
 const STORAGE_KEY = "webvideochat.logs";
@@ -81,12 +81,17 @@ function takeUnsent() {
   }
 }
 
-const currentRoom = () => roomFromAddress() || null;
+let currentRoom = null;
+/** The id of the room on our server: the log shows by it who talked to whom. */
+export function setLogRoom(id) {
+  currentRoom = id;
+  for (const entry of unsent) if (Array.isArray(entry) && entry[1] === PAGE_ID) entry[2] = id;
+}
 const textOf = (entry) => (Array.isArray(entry) ? entry[0] : entry);
 
 /** The oldest lines, all of one page: another page may have been another call. */
 function nextBatch() {
-  const origin = (entry) => (Array.isArray(entry) ? entry.slice(1) : [PAGE_ID, currentRoom()]);
+  const origin = (entry) => (Array.isArray(entry) ? entry.slice(1) : [PAGE_ID, currentRoom]);
   const [page, room] = origin(unsent[0]);
   const end = unsent.findIndex((entry) => { const [p, r] = origin(entry); return p !== page || r !== room; });
   return { page, room, lines: unsent.slice(0, end < 0 ? BATCH_LINES : Math.min(end, BATCH_LINES)).map(textOf) };
@@ -145,9 +150,10 @@ function push(level, args) {
       return String(a);
     })
     .join(" ");
-  const line = `${time} ${level.padEnd(5)} ${text}`;
+  // An error can quote the address, and there is the key to the room.
+  const line = `${time} ${level.padEnd(5)} ${text}`.replace(/([#&][kia]=)[\w-]+/g, "$1…");
   buffer.push(line);
-  unsent.push([line, PAGE_ID, currentRoom()]);
+  unsent.push([line, PAGE_ID, currentRoom]);
   if (unsent.length > MAX_UNSENT) unsent.splice(0, unsent.length - MAX_UNSENT);
   if (buffer.length > MAX_LINES) buffer.splice(0, buffer.length - MAX_LINES);
   dirty = true;
@@ -194,7 +200,6 @@ export function downloadLogs(filename = "webvideochat.log") {
 }
 
 // Session marker so multiple page loads are distinguishable in one dump.
-// The room name is left out: it is the only key to the call.
 push("LOG", [`=== session start === v${VERSION} ${location.host}${location.pathname.replace(/\/r\/.*/, "/r/…")} ua="${navigator.userAgent}"`
   + ` lang=${navigator.language} net=${navigator.connection?.effectiveType || "?"}`]);
 window.__bootDone?.();
@@ -207,6 +212,10 @@ if (nav) {
   push("LOG", [`[load] dns=${ms(nav.domainLookupEnd - nav.domainLookupStart)} connect=${ms(nav.connectEnd - nav.connectStart)}`
     + ` ttfb=${ms(nav.responseStart - nav.requestStart)} scripts-ready=${ms(performance.now())}`]);
 }
+
+// Names what the Content-Security-Policy has forbidden: a server missing there
+// would be one spare way less, and nobody would know.
+window.addEventListener("securitypolicyviolation", (e) => error("[csp] blocked:", e.violatedDirective, e.blockedURI));
 
 // Capture uncaught errors and unhandled rejections so we have context if
 // something goes wrong silently.

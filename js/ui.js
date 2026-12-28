@@ -4,10 +4,14 @@ import { Chat } from "/video-chat/js/chat.js";
 import { canUnpack, findCode, pack, turnForLink, unpack } from "/video-chat/js/invite.js";
 import { applyDom, getLang, setLang, t } from "/video-chat/js/i18n.js";
 import { applyIcons, setIcon } from "/video-chat/js/icons.js";
-import { log, warn, error, downloadLogs, clearLogs, flushLogs, beforeLeaving } from "/video-chat/js/logger.js";
+import { log, warn, error, downloadLogs, clearLogs, flushLogs, beforeLeaving, setLogRoom } from "/video-chat/js/logger.js";
 import { VERSION } from "/video-chat/js/version.js";
 import { keepInPhone } from "/video-chat/js/offline.js";
-import { BASE, roomFromAddress, serverUrl } from "/video-chat/js/site.js";
+import { BASE, roomFromAddress, roomUrl, serverUrl } from "/video-chat/js/site.js";
+import { knownSecret, rememberRoom } from "/video-chat/js/rooms.js";
+import { newSecret, openRoom, secretFrom } from "/video-chat/js/secret.js";
+import { loadDevice, meetDevice } from "/video-chat/js/device.js";
+import { codeInWords } from "/video-chat/js/check.js";
 
 applyDom();
 applyIcons();
@@ -33,21 +37,18 @@ const btnFit     = document.getElementById("btn-fit");
 const btnFullscreen = document.getElementById("btn-fullscreen");
 const btnHangup  = document.getElementById("btn-hangup");
 
-const roomId = roomFromAddress();
+const roomName = roomFromAddress();
+let secret = null;
+let room = null; // promise of openRoom()
 
-// Persist this room in "recent rooms" if it looks like a named room
-// (not a random UUID). Helps users return to the same /r/family link.
-function rememberRecent(name) {
-  if (!name) return;
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name)) return;
-  const KEY = "webvideochat.recent";
-  let list;
-  try { list = JSON.parse(localStorage.getItem(KEY)) || []; }
-  catch { list = []; }
-  list = [name, ...list.filter((n) => n !== name)].slice(0, 6);
-  localStorage.setItem(KEY, JSON.stringify(list));
+function useSecret(value, { remember = true } = {}) {
+  secret = value;
+  history.replaceState(null, "", `${location.pathname}${location.search}#k=${secret}`);
+  if (remember) rememberRoom(roomName, secret);
+  room = openRoom(roomName, secret);
+  room.then(({ serverId }) => setLogRoom(serverId), (err) => error("[ui] no key of the room:", err));
 }
-rememberRecent(roomId);
+const roomLink = () => location.origin + roomUrl(roomName, secret);
 
 // Banner with optional auto-hide and optional action button.
 // `action` is { label, iconName, onClick } or undefined.
@@ -110,6 +111,7 @@ async function shareLink(url) {
   try {
     await navigator.clipboard.writeText(url);
     showBanner(t("status.linkCopied"), 3000);
+    return "copied";
   } catch (err) {
     warn("clipboard write failed", err);
     // Last-ditch: select-and-copy via execCommand on a hidden textarea.
@@ -320,23 +322,37 @@ async function loadConfig(btnJoin) {
   // Before anything that needs our server: a call by links is for the time when
   // the server is closed.
   const REPLY_KEY = "webvideochat.reply";
-  const joinText = (key) => { document.getElementById("join-body").textContent = t(key); };
+  const setText = (id, key) => {
+    const el = document.getElementById(id);
+    el.setAttribute("data-i18n", key); // survives a change of language
+    el.textContent = t(key);
+  };
+  const joinText = (key) => setText("join-body", key);
   let invitation = null;
   const inviteCode = findCode(location.hash, "i");
   if (findCode(location.hash, "a")) {
     localStorage.setItem(REPLY_KEY, location.hash);
     unpack(findCode(location.hash, "a")).then(({ id }) => log("[link] reply opened, invitation", String(id).slice(0, 8)),
       (err) => warn("[link] broken reply:", err));
-    document.getElementById("join-title").textContent = t("link.replyPassedTitle");
+    setText("join-title", "link.replyPassedTitle");
     joinText("link.replyPassed");
     document.getElementById("join-actions").hidden = true;
     document.getElementById("btn-by-link").hidden = true;
+    history.replaceState(null, "", BASE); // the reply has addresses of the other person in it
     return;
   }
+  // A link without the key: of a version before 0.10.0, or only a part of it.
+  const secretInLink = secretFrom(location.hash);
+  const isCutLink = !secretInLink && /[#&]k=/.test(location.hash);
+  const kept = knownSecret(roomName);
+  const found = secretInLink ?? (isCutLink ? null : kept);
+  // Also takes the invitation out of the address: a reload must not answer it
+  // twice. A cut link stays there, after a reload it is still a cut one.
+  const isOtherRoom = !!secretInLink && !!kept && kept !== secretInLink;
+  if (found) useSecret(found, { remember: !isOtherRoom });
+  else if (inviteCode) history.replaceState(null, "", location.pathname + location.search);
   if (inviteCode) {
     document.getElementById("btn-by-link").hidden = true;
-    // A reload must not answer the same invitation twice.
-    history.replaceState(null, "", location.pathname + location.search);
     try {
       invitation = await unpack(inviteCode);
       log("[link] invitation opened", String(invitation.id).slice(0, 8));
@@ -348,7 +364,33 @@ async function loadConfig(btnJoin) {
   }
 
   const btnJoin = document.getElementById("btn-join");
-  const cfg = await loadConfig(btnJoin);
+  const btnNewLink = document.getElementById("btn-new-link");
+  const btnSendLink = document.getElementById("btn-send-link");
+  // With a cut link the room is there: a new one would only part the two.
+  btnNewLink.hidden = !!inviteCode || isCutLink;
+  if (secret) btnNewLink.classList.add("link-button");
+  if (!secret && !invitation) btnJoin.hidden = true;
+  // Anybody can send a link with a name that is on the list. It takes the place
+  // of the one kept only when the person joins.
+  if (isOtherRoom) joinText("room.otherLink");
+  if (!secret && !inviteCode) {
+    log("[ui] link without the key:", isCutLink ? "cut" : "old");
+    setText("join-title", isCutLink ? "room.cutTitle" : "room.oldTitle");
+    joinText(isCutLink ? "room.cutLink" : "room.oldLink");
+  }
+  btnNewLink.addEventListener("click", () => {
+    log("[ui] tap: new link");
+    useSecret(newSecret());
+    setText("join-title", "room.newTitle");
+    joinText("room.newLink");
+    btnNewLink.hidden = true;
+    btnSendLink.hidden = btnJoin.hidden = false;
+  });
+  btnSendLink.addEventListener("click", async () => {
+    if (await shareLink(roomLink()) === "copied") btnSendLink.textContent = t("status.linkCopied");
+  });
+
+  const [device, cfg] = await Promise.all([loadDevice(), loadConfig(btnJoin)]);
   const wsUrl = cfg.signalingUrl || new URL(serverUrl("/ws"), location.href).href.replace(/^http/, "ws");
   // Log the ICE config so cross-network failures ("couldn't connect without
   // VPN") are diagnosable: if there's no turn:/turns: entry here, NAT
@@ -364,6 +406,7 @@ async function loadConfig(btnJoin) {
   let credentialsAt = hasTurnPassword(cfg.iceServers) ? Date.now() : null;
   const PATH_KEY = "webvideochat.path";
   const signaling = new Channels(wsUrl, {
+    device,
     relayOnly: localStorage.getItem(PATH_KEY) === "relay",
     getIce: () => ({
       iceServers: call.iceServers,
@@ -373,6 +416,7 @@ async function loadConfig(btnJoin) {
   const call = new Call({
     iceServers: cfg.iceServers,
     sendSignal: (msg) => signaling.send(msg),
+    device,
   });
 
   call.addEventListener("remote-track", (e) => {
@@ -517,6 +561,7 @@ async function loadConfig(btnJoin) {
   // call (which would dereference call.pc=null and throw).
   function stopAllTimers() {
     if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+    clearTimeout(codeTimer);
     if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
     if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
     if (peerLostTimer) { clearInterval(peerLostTimer); peerLostTimer = null; }
@@ -626,6 +671,10 @@ async function loadConfig(btnJoin) {
       clearTimeout(connectTimer);
       connectTimer = null;
       hideBanner();
+      document.getElementById("full-modal").hidden = true;
+      signaling.holdPeer();
+      noteDevice(signaling.callDevice);
+      expectCode();
       if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
       startHealthMonitor();
     }
@@ -673,7 +722,11 @@ async function loadConfig(btnJoin) {
     hideBanner();
     call.role = role;
     const hadCall = !!call.pc?.remoteDescription;
-    if (hasPeer) { peerIsBack(); expectConnection(); }
+    if (hasPeer) {
+      document.getElementById("full-modal").hidden = true; // found over the public servers after all
+      peerIsBack();
+      expectConnection();
+    }
     else if (hadCall) waitForPeer();
     try {
       await call.start({ role }); // no-op if pc already exists
@@ -684,11 +737,11 @@ async function loadConfig(btnJoin) {
         log("[call] host with peer present, sending offer, restart =", hadCall);
         try { await call.createOffer({ iceRestart: hadCall }); }
         catch (err) { error("[call] join offer failed:", err); }
-      } else if (role === "host" && !hadCall) {
+      } else if (!hasPeer && !hadCall) {
         showBanner(t("status.waiting"), 0, {
           label: t("status.shareLink"),
           iconName: "shareLink",
-          onClick: () => shareLink(location.href),
+          onClick: () => shareLink(roomLink()),
         });
       }
     } catch (err) {
@@ -736,7 +789,9 @@ async function loadConfig(btnJoin) {
     showEndedModal("peerLeft");
   }
   signaling.addEventListener("peer-left", (e) => {
-    if (e.detail.bye) endByPeer("peer-left");
+    // Our server can say it falsely. Whoever really hangs up says it over the call.
+    const isDoubtful = e.detail.byServer && call.pc?.connectionState === "connected";
+    if (e.detail.bye && !isDoubtful) endByPeer("peer-left");
     else waitForPeer();
   });
   call.addEventListener("peer-bye", () => endByPeer("data-channel bye"));
@@ -782,8 +837,8 @@ async function loadConfig(btnJoin) {
     if (peerEnded) return;
     peerIsBack();
     expectConnection();
-    if (call.role !== "host") return;
     hideBanner();
+    if (call.role !== "host") return;
     try {
       // A returning peer is often on another network, the old path is dead.
       await call.createOffer({ iceRestart: !!call.pc.remoteDescription });
@@ -793,6 +848,72 @@ async function loadConfig(btnJoin) {
       // mid-call reconnect.
     } catch (err) {
       error("offer creation failed", err);
+    }
+  });
+
+  // --- Is it the right person, and nobody in between (check.js) ---
+  const alarmModal = document.getElementById("alarm-modal");
+  const ALARMS = ["stranger", "limit", "middle"]; // the last is the worst: nothing may cover it
+  let shownAlarm = null;
+  function showAlarm(kind) {
+    if (!alarmModal.hidden && ALARMS.indexOf(kind) < ALARMS.indexOf(shownAlarm)) return;
+    shownAlarm = kind;
+    setText("alarm-title", `alarm.${kind}Title`);
+    setText("alarm-body", `alarm.${kind}`);
+    alarmModal.hidden = false;
+  }
+  document.getElementById("alarm-stay").addEventListener("click", () => { alarmModal.hidden = true; });
+  document.getElementById("alarm-end").addEventListener("click", () => { alarmModal.hidden = true; btnHangup.click(); });
+  signaling.addEventListener("stranger", () => {
+    warn("[check] another device with the link tried to get into the call, not let in");
+    showAlarm("stranger");
+  });
+
+  let code = null;
+  let codeIsMissing = false;
+  function paintCode() {
+    document.getElementById("call-code").textContent = code ? codeInWords(code, getLang())
+      : t(codeIsMissing ? "code.missing" : "code.none");
+  }
+  // Whoever has got into the call instead of the right person can simply not
+  // answer the check. Not an alarm: in a call by links an old version does not
+  // answer either.
+  const CODE_PATIENCE_MS = 15_000;
+  let codeTimer = null;
+  function expectCode() {
+    codeTimer ??= setTimeout(() => {
+      codeTimer = null;
+      if (code || peerEnded) return;
+      warn("[check] no code in 15 s");
+      codeIsMissing = true;
+      paintCode();
+      showBanner(t("code.missing"), 15_000);
+    }, CODE_PATIENCE_MS);
+  }
+  let notedDevice = null;
+  function noteDevice(id) {
+    if (!id || id === notedDevice) return;
+    notedDevice = id;
+    const isKnown = meetDevice(id);
+    log(`[check] the device of the other person is ${isKnown ? "known" : "new"}`);
+    if (!isKnown) showBanner(t("code.newDevice"), 15_000, { label: t("code.compare"), onClick: () => btnSettings.click() });
+  }
+  paintCode();
+  window.addEventListener("langchange", paintCode);
+  call.addEventListener("check", ({ detail }) => {
+    if (detail.code || detail.restarted) {
+      code = detail.code ?? null;
+      codeIsMissing = false;
+      paintCode();
+      if (!code) expectCode();
+    } else if (detail.deviceId) {
+      if (signaling.callDevice && signaling.callDevice !== detail.deviceId) detail.broken = "not the device that set up the call";
+      else noteDevice(detail.deviceId); // in a call by links it is known only now
+    }
+    if (detail.failed) warn("[check] not finished:", detail.failed);
+    if (detail.broken) {
+      warn("[check] somebody may be in the middle:", detail.broken);
+      showAlarm(detail.tooMany ? "limit" : "middle");
     }
   });
 
@@ -860,7 +981,8 @@ async function loadConfig(btnJoin) {
     let multi = false;
     try {
       const cams = await listCameras();
-      log("[ui] cameras:", JSON.stringify(cams.map((c) => c.label || "(unnamed)")));
+      // Without the names: "AirPods of Ivan" says who is calling.
+      log(`[ui] cameras: ${cams.length}, front=${!!frontCam(cams)} back=${!!mainBackCam(cams)}`);
       multi = cams.length >= 2;
     } catch { multi = false; }
     btnFlipCam.hidden = !multi;
@@ -898,7 +1020,7 @@ async function loadConfig(btnJoin) {
         const idx = cams.findIndex((c) => c.deviceId === activeId);
         next = cams[(idx + 1) % cams.length];
       }
-      log("[ui] flip camera →", next.label || next.deviceId, flipMainOnly ? "(main-only)" : "(cycle)");
+      log("[ui] flip camera →", next === front ? "front" : next === mainBack ? "main back" : "another", flipMainOnly ? "(main-only)" : "(cycle)");
       await call.setVideoDevice(next.deviceId);
       attachLocalStream(call.localStream);
       // Flip also turns the camera on if it was off.
@@ -1281,7 +1403,7 @@ async function loadConfig(btnJoin) {
 
   // Show the current room name in Settings.
   const roomNameEl = document.getElementById("settings-room-name");
-  if (roomNameEl) roomNameEl.textContent = roomId;
+  if (roomNameEl) roomNameEl.textContent = roomName;
 
   // Video quality preset, persisted across sessions. Falls back to "auto"
   // if the saved value isn't one of the current presets.
@@ -1489,7 +1611,9 @@ async function loadConfig(btnJoin) {
   const linkReplyRow = document.getElementById("link-reply-row");
   const linkReplyInput = document.getElementById("link-reply");
   const linkText = document.getElementById("link-text");
-  const linkUrl = (kind, code) => `${location.origin}${location.pathname}#${kind}=${code}`;
+  // With the key of the room, so that after this call both can meet as usual.
+  const linkUrl = (kind, code) => `${location.origin}${roomUrl(roomName)}#${kind}=${code}`
+    + (kind === "i" && secret ? `&k=${secret}` : "");
   let inviteId = null;
 
   function showLinkStep(textKey, buttonKey, url, waitsForReply) {
@@ -1560,7 +1684,11 @@ async function loadConfig(btnJoin) {
       linkText.textContent = t("link.badReply");
     }
   }
-  linkReplyInput.addEventListener("input", () => takeReply(linkReplyInput.value));
+  linkReplyInput.addEventListener("input", () => {
+    const text = linkReplyInput.value;
+    if (text.includes("/") && !findCode(text, "a")) linkText.textContent = t("link.badReply"); // another link
+    else takeReply(text);
+  });
   // The reply opens in a new tab, while the call lives in this one.
   const takeStoredReply = () => {
     const reply = localStorage.getItem(REPLY_KEY);
@@ -1590,8 +1718,10 @@ async function loadConfig(btnJoin) {
 
   // A link opened in this very tab only changes the address.
   window.addEventListener("hashchange", () => {
-    if (findCode(location.hash, "a")) takeReply(location.hash);
-    else if (findCode(location.hash, "i") && !joinOverlay.hidden) location.reload();
+    if (findCode(location.hash, "a")) {
+      takeReply(location.hash);
+      if (secret) history.replaceState(null, "", roomUrl(roomName, secret));
+    } else if ((findCode(location.hash, "i") || secretFrom(location.hash)) && !joinOverlay.hidden) location.reload();
   });
 
   btnByLink.disabled = false;
@@ -1600,6 +1730,7 @@ async function loadConfig(btnJoin) {
   const joinOverlay = document.getElementById("join-overlay");
   btnJoin.addEventListener("click", async () => {
     log("[ui] tap: join");
+    if (secret) rememberRoom(roomName, secret);
     tappedAt = Date.now();
     btnJoin.disabled = true;
     try {
@@ -1622,7 +1753,7 @@ async function loadConfig(btnJoin) {
         if (credentialsOlderThan(30)) await new Promise((r) => setTimeout(r, 2000));
       }
       if (peerEnded) return; // hung up meanwhile
-      signaling.join(roomId);
+      signaling.join(await room);
       signaling.connect();
     } catch (err) {
       btnJoin.disabled = false;

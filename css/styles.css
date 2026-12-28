@@ -97,6 +97,7 @@ button.danger    { background: var(--danger); }
   margin-top: 0.5rem;
 }
 .diagnostics { margin-top: 1.5rem; opacity: 0.8; }
+.diagnostics .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; }
 
 .install {
   width: min(28rem, 100%); margin-top: 1rem; padding: 1rem;
@@ -429,6 +430,8 @@ button.danger    { background: var(--danger); }
 .modal h2 { margin-top: 0; }
 .modal .actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
 
+.modal.join { text-align: center; max-width: 24rem; }
+.modal.join .actions { justify-content: center; }
 .modal button:disabled { opacity: 0.45; }
 .link-button {
   background: none; color: var(--muted);
@@ -442,7 +445,9 @@ button.danger    { background: var(--danger); }
   width: 100%; min-height: 44px; margin-top: 0.25rem; padding: 0 0.75rem; font-size: 16px;
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 0.5rem;
 }
-#link-text, #join-body { white-space: pre-line; }
+#link-text, #join-body, #alarm-body { white-space: pre-line; }
+.alarm { background: rgba(127, 29, 29, 0.94); z-index: 20; }
+#call-code { font-size: 1.15rem; }
 .modal .actions[hidden] { display: none; }
 
 /* Chat panel — fixed to the viewport on every breakpoint. Fixed positioning

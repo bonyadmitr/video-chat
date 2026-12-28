@@ -1,23 +1,12 @@
 import { log, warn } from "/video-chat/js/logger.js";
+import { concat, fromBase64, hex, randomBytes, sha256, toBase64, utf8 } from "/video-chat/js/bytes.js";
+import { Envelope, newPageId } from "/video-chat/js/secret.js";
+import { SERVERS } from "/video-chat/js/servers.js";
 
 // Signaling without our server: two pages meet at public servers of two
 // unrelated networks, Nostr and MQTT. All are used at once, a message is taken
 // from whichever brings it first, so any one that both people can reach is
-// enough. All answered from home providers in Russia in December 2026. Most stand
-// at small hosting companies on purpose: from there connections to Cloudflare,
-// Amazon and OVH (the last four) freeze within a minute.
-const SERVERS = [
-  { type: "nostr", url: "wss://nostrelay.circum.space" },
-  { type: "nostr", url: "wss://relay.mostro.network" },
-  { type: "nostr", url: "wss://relay.guggero.org" },
-  { type: "nostr", url: "wss://relay.snort.social" },
-  { type: "nostr", url: "wss://relay.nostr.com" },
-  { type: "nostr", url: "wss://nostr.bitcoiner.social" },
-  { type: "nostr", url: "wss://relay.primal.net" },
-  { type: "mqtt", url: "wss://broker.emqx.io:8084/mqtt" },
-  { type: "mqtt", url: "wss://broker.hivemq.com:8884/mqtt" },
-  { type: "mqtt", url: "wss://test.mosquitto.org:8081/mqtt" },
-];
+// enough.
 const KEEPALIVE_S = 60;
 const CONNECT_TIMEOUT_MS = 15_000;
 const TICK_MS = 2000;
@@ -33,19 +22,13 @@ const LOGGED_DROPS = 2; // of each server, the rest are counted
 const DROPS_LOG_MS = 5 * 60_000;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const PEER_TIMEOUT_MS = 35_000;
+// Some Nostr servers hand the messages of the last minutes to whoever subscribes.
+// So one message does not say that its author is here now; one that comes later does.
+const STRANGER_PROOF_MS = 5000;
 const BATCH_MS = 80;
 const ASK_AGAIN_MS = 500;
-const utf8 = new TextEncoder();
-// The other person has the room key too, and that can be anyone who guessed the name.
+// The other person has the room key too, and that can be anyone who got the link.
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
-const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-
-function concat(...parts) {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-}
 
 // --- The five MQTT 3.1.1 packets needed here ---
 
@@ -178,7 +161,7 @@ class MqttServer extends PublicServer {
     ws.onopen = () => {
       const auth = this.user ? 0xc0 : 0;
       ws.send(mqttPacket(0x10, mqttString("MQTT"), [4, 2 | auth, 0, KEEPALIVE_S],
-        mqttString("wvc" + hex(crypto.getRandomValues(new Uint8Array(8)))),
+        mqttString(hex(randomBytes(8))),
         ...(this.user ? [mqttString(this.user), mqttString(this.password)] : [])));
     };
     ws.onmessage = ({ data }) => {
@@ -230,11 +213,8 @@ function nostrEvent(topic, payload) {
 }
 async function signEvent(topic, payload) {
   const { pubkey, sign } = await getNostrKey();
-  let binary = "";
-  for (const b of payload) binary += String.fromCharCode(b);
-  const event = { pubkey, created_at: Math.floor(Date.now() / 1000), kind: NOSTR_KIND, tags: [["t", topic]], content: btoa(binary) };
-  const id = new Uint8Array(await crypto.subtle.digest("SHA-256",
-    utf8.encode(JSON.stringify([0, event.pubkey, event.created_at, event.kind, event.tags, event.content]))));
+  const event = { pubkey, created_at: Math.floor(Date.now() / 1000), kind: NOSTR_KIND, tags: [["t", topic]], content: toBase64(payload) };
+  const id = await sha256(utf8.encode(JSON.stringify([0, event.pubkey, event.created_at, event.kind, event.tags, event.content])));
   return JSON.stringify(["EVENT", { ...event, id: hex(id), sig: await sign(id) }]);
 }
 
@@ -252,7 +232,7 @@ class NostrServer extends PublicServer {
       else if (msg[0] === "NOTICE") this._note(msg[1]);
       else if (msg[0] === "OK" && !msg[2]) this._note(msg[3]);
       else if (msg[0] === "EVENT" && typeof msg[2]?.content === "string") {
-        try { this.onPayload(Uint8Array.from(atob(msg[2].content), (c) => c.charCodeAt(0))); } catch { /* not ours */ }
+        try { this.onPayload(fromBase64(msg[2].content)); } catch { /* not ours */ }
       }
     };
     return ws;
@@ -264,22 +244,11 @@ class NostrServer extends PublicServer {
   }
 }
 
-// The servers are open to anyone, so they see neither the room name nor a
-// readable message. Slow on purpose: a short room name could be guessed.
-async function deriveRoomSecrets(room) {
-  const base = await crypto.subtle.importKey("raw", utf8.encode(room), "PBKDF2", false, ["deriveBits"]);
-  const bits = new Uint8Array(await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt: utf8.encode("webvideochat-relay-1"), iterations: 600_000 }, base, 384));
-  return {
-    key: await crypto.subtle.importKey("raw", bits.slice(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]),
-    topic: `wvc/${hex(bits.slice(32))}`,
-  };
-}
-
 /**
  * Events: "peer" (someone is here, or their state changed), "peer-lost",
  * "peer-bye", "signal" (offer / answer / ice / renegotiate from the peer),
- * "replaced" (the same device has opened the room in a newer page).
+ * "replaced" (the same device has opened the room in a newer page), "stranger"
+ * (somebody else with the link is here, not let in).
  *
  * accepts(deviceId): may this device become our peer.
  * getState() returns what the other side has to know about us:
@@ -290,16 +259,18 @@ async function deriveRoomSecrets(room) {
  * is new on every load: anyone can record old messages and play them again.
  */
 export class RelaySignaling extends EventTarget {
-  constructor({ deviceId, getState, accepts = () => true, servers = SERVERS }) {
+  constructor({ device, getState, accepts = () => true, servers = SERVERS }) {
     super();
-    Object.assign(this, { deviceId, getState, accepts, serverList: servers });
+    Object.assign(this, { device, getState, accepts, serverList: servers });
     // Now, while our own server still gives out files.
     if (servers.some((s) => s.type === "nostr")) getNostrKey().catch(() => {});
-    this.pageId = hex(crypto.getRandomValues(new Uint8Array(8)));
+    this.pageId = newPageId(device);
     this.peer = null; // { pageId, deviceId, openedAt, server, iceAge, iceServers, iceAt, got, seenAt }
     this.greeted = null; // page id of somebody we answer, not our peer yet
     this.exchanges = new Map(); // by page id: numbering must survive losing and finding the same page
     this.servers = [];
+    this.lastHello = new Map(); // by page id: the number of the newest hello
+    this.strangers = new Map(); // by page id: when first heard
     this.seen = new Set();
     this.heard = new Set(); // pages already mentioned in the log
     this.stopped = false;
@@ -317,11 +288,10 @@ export class RelaySignaling extends EventTarget {
 
   wake() { for (const s of this.servers) s.wake(); }
 
-  async join(room) {
-    this.openedAt = Date.now();
-    const { key, topic } = await deriveRoomSecrets(room);
+  join({ topic, relayKey }) {
     if (this.stopped) return;
-    this.key = key;
+    this.openedAt = Date.now();
+    this.envelope = new Envelope(relayKey, topic, this);
     const handlers = { onPayload: (payload) => this._receive(payload), onReady: () => this._hello(), canSpare: (s) => this._canSpare(s) };
     this.servers = this.serverList.map((s) => new (s.type === "nostr" ? NostrServer : MqttServer)(s, topic, handlers));
     this.tickedAt = this.dropsLoggedAt = Date.now();
@@ -374,24 +344,23 @@ export class RelaySignaling extends EventTarget {
   }
 
   async _send(msg) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const plain = utf8.encode(JSON.stringify({ ...msg, from: this.pageId, deviceId: this.deviceId, id: hex(iv) }));
-    const payload = concat(iv, new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, this.key, plain)));
+    const payload = await this.envelope.seal(msg);
     await Promise.all(this.servers.map((s) => s.publish(payload).catch(() => {})));
   }
 
   async _receive(payload) {
     if (payload.length > MAX_PAYLOAD_BYTES) return;
-    let msg;
-    try {
-      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: payload.slice(0, 12) }, this.key, payload.slice(12));
-      msg = JSON.parse(new TextDecoder().decode(plain));
-    } catch { return; } // not ours: anyone can publish there
-    if (this.stopped || msg.from === this.pageId || this.seen.has(msg.id)) return;
-    this.seen.add(msg.id);
+    // Every server brings the same message. Remembered only once it is opened:
+    // anyone can publish there.
+    const id = hex(payload.slice(0, 12));
+    if (this.seen.has(id)) return;
+    const msg = await this.envelope.open(payload);
+    if (!msg || this.stopped || this.seen.has(id)) return;
+    this.seen.add(id);
     if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value);
 
-    if (msg.type === "hello") this._onHello(msg);
+    if (msg === "forged") this._emit("stranger");
+    else if (msg.type === "hello") this._onHello(msg);
     else if (msg.to !== this.pageId || msg.from !== this.peer?.pageId) return;
     else if (msg.type === "bye") this._emit("peer-bye");
     else if (msg.type === "signal") this._inOrder(msg);
@@ -400,8 +369,11 @@ export class RelaySignaling extends EventTarget {
 
   _onHello(hello) {
     const { from, deviceId, openedAt, with: partner } = hello;
-    if (![openedAt, hello.sent, hello.got].every(isCount)) return;
-    if (deviceId === this.deviceId) { // another page of this device: the newer one stays
+    if (![openedAt, hello.sent, hello.got, hello.n].every(isCount)) return;
+    // Overtaken by a newer one, or an old one played again.
+    if (hello.n <= (this.lastHello.get(from) ?? 0)) return;
+    this.lastHello.set(from, hello.n);
+    if (deviceId === this.device.id) { // another page of this device: the newer one stays
       if (openedAt > this.openedAt) { this.stop(); this._emit("replaced"); }
       return;
     }
@@ -409,10 +381,10 @@ export class RelaySignaling extends EventTarget {
     if (!isPeer) {
       // Two people in a call hear nobody else, except a reload of the peer.
       if (this.peer && (this.peer.deviceId !== deviceId || openedAt <= this.peer.openedAt)) {
-        if (this.peer.deviceId !== deviceId) this._logOnce(deviceId, "a third device is here, not let in");
+        if (this.peer.deviceId !== deviceId) this._stranger(hello);
         return;
       }
-      if (!this.accepts(deviceId)) { this._logOnce(deviceId, "a third device is here, not let in"); return; }
+      if (!this.accepts(deviceId)) { this._stranger(hello); return; }
       if (partner !== this.pageId) {
         this._logOnce(from, "somebody is heard, no sign yet that they hear us");
         if (partner === null) { this.greeted = from; this._hello(); }
@@ -438,6 +410,12 @@ export class RelaySignaling extends EventTarget {
     if (!isPeer || partner === null || (knewPasswords !== null && hello.iceAge === null)) this._hello();
     if (partner === this.pageId) this._askMissing(hello.sent);
     this._emit("peer", this.peer);
+  }
+
+  _stranger({ from, deviceId, with: partner }) {
+    this._logOnce(deviceId, "a third device is here, not let in");
+    if (!this.strangers.has(from)) this.strangers.set(from, Date.now());
+    if (partner === this.pageId || Date.now() - this.strangers.get(from) > STRANGER_PROOF_MS) this._emit("stranger");
   }
 
   _logOnce(who, text) {
