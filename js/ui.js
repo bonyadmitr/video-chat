@@ -4,7 +4,7 @@ import { Chat } from "/video-chat/js/chat.js";
 import { canUnpack, findCode, pack, turnForLink, unpack } from "/video-chat/js/invite.js";
 import { applyDom, getLang, setLang, t } from "/video-chat/js/i18n.js";
 import { applyIcons, setIcon } from "/video-chat/js/icons.js";
-import { log, warn, error, downloadLogs, clearLogs, flushLogs } from "/video-chat/js/logger.js";
+import { log, warn, error, downloadLogs, clearLogs, flushLogs, beforeLeaving } from "/video-chat/js/logger.js";
 import { VERSION } from "/video-chat/js/version.js";
 import { keepInPhone } from "/video-chat/js/offline.js";
 import { BASE, roomFromAddress, serverUrl } from "/video-chat/js/site.js";
@@ -287,7 +287,7 @@ function setupLangSwitch(switchEl) {
 setupLangSwitch(document.getElementById("lang-switch"));
 setupLangSwitch(document.getElementById("settings-lang"));
 
-const FALLBACK_ICE = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+const FALLBACK_ICE = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302", "stun:stun.sipnet.ru:3478"] }];
 
 // Without our server the call still works over the other paths, and the peer
 // may have the TURN passwords, so do not hold the Join button for long.
@@ -325,6 +325,8 @@ async function loadConfig(btnJoin) {
   const inviteCode = findCode(location.hash, "i");
   if (findCode(location.hash, "a")) {
     localStorage.setItem(REPLY_KEY, location.hash);
+    unpack(findCode(location.hash, "a")).then(({ id }) => log("[link] reply opened, invitation", String(id).slice(0, 8)),
+      (err) => warn("[link] broken reply:", err));
     document.getElementById("join-title").textContent = t("link.replyPassedTitle");
     joinText("link.replyPassed");
     document.getElementById("join-actions").hidden = true;
@@ -335,7 +337,10 @@ async function loadConfig(btnJoin) {
     document.getElementById("btn-by-link").hidden = true;
     // A reload must not answer the same invitation twice.
     history.replaceState(null, "", location.pathname + location.search);
-    try { invitation = await unpack(inviteCode); }
+    try {
+      invitation = await unpack(inviteCode);
+      log("[link] invitation opened", String(invitation.id).slice(0, 8));
+    }
     catch (err) {
       warn("[link] broken invitation:", err);
       joinText(canUnpack(inviteCode) ? "link.badInvite" : "link.oldBrowser");
@@ -349,11 +354,9 @@ async function loadConfig(btnJoin) {
   // VPN") are diagnosable: if there's no turn:/turns: entry here, NAT
   // traversal relies on STUN only and will fail between symmetric NATs.
   {
-    const list = (cfg.iceServers || []).flatMap((s) => Array.isArray(s.urls) ? s.urls : [s.urls]);
-    const hasTurn = list.some((u) => /^turns?:/.test(u));
-    const hasStun = list.some((u) => /^stun:/.test(u));
-    log("[cfg] iceServers: " + list.length + " urls, stun=" + hasStun + " turn=" + hasTurn
-      + " :: " + JSON.stringify(list));
+    const hosts = (kind) => [...new Set((cfg.iceServers || []).flatMap((s) => s.urls)
+      .filter((u) => kind.test(u)).map((u) => u.split(":")[1]))].join(" ") || "NONE";
+    log(`[cfg] stun: ${hosts(/^stun:/)}; turn: ${hosts(/^turns?:/)}`);
   }
 
   const hasTurnPassword = (servers) => servers.some((s) => s.credential);
@@ -447,15 +450,73 @@ async function loadConfig(btnJoin) {
 
   window.addEventListener("beforeunload", stopAllTimers);
 
-  // Auto-recover: if pc stays in "failed" state for 30s, host triggers an
-  // ICE restart. The peer accepts the iceRestart offer and we get a fresh
-  // candidate set without the user noticing.
+  // Auto-recover: while pc stays "failed", the host asks for a new path again
+  // and again, an offer can be lost too. Never next to another offer: after a
+  // return to the server "joined" sends its own, and two at once hang the call.
+  const OFFERS_APART_MS = 10_000;
   let recoverTimer = null;
+  function recoverIn(ms) {
+    if (recoverTimer || call.role !== "host") return;
+    recoverTimer = setTimeout(async () => {
+      recoverTimer = null;
+      if (peerEnded || call.role !== "host" || call.pc?.connectionState !== "failed") return;
+      const canSend = signaling.active === "link" ? call.dataChannel?.readyState === "open" : signaling.canSend;
+      if (canSend && Date.now() - (call.offeredAt ?? 0) >= OFFERS_APART_MS) {
+        warn("[call] still failed, ICE restart");
+        try { await call.createOffer({ iceRestart: true }); }
+        catch (err) { error("[call] ICE restart failed:", err); }
+      }
+      recoverIn(30_000);
+    }, ms);
+  }
+
+  // The one line that explains "it did not connect": without an answer to the
+  // offer the connection never even becomes "failed".
+  const CONNECT_PATIENCE_MS = 20_000;
+  let connectTimer = null;
+  let tappedAt = 0;
+  let wasConnected = false;
+  function explain(why) {
+    warn(`[call] ${why}: ${signaling.describe()} ${call.describe()}`);
+    call.dumpIceStats(why);
+  }
+  function expectConnection() {
+    if (connectTimer || call.pc?.connectionState === "connected") return;
+    connectTimer = setTimeout(() => {
+      connectTimer = null;
+      if (!peerEnded && call.pc?.connectionState !== "connected") explain("NOT CONNECTED in 20 s");
+    }, CONNECT_PATIENCE_MS);
+  }
+  const sinceTap = () => `${((Date.now() - tappedAt) / 1000).toFixed(1)} s after the tap`;
+  remoteVideo.addEventListener("playing", () => { if (tappedAt) log("[call] video of the other person,", sinceTap()); }, { once: true });
+
+  // Said once, whichever way the call ends.
+  let summed = false;
+  function sumUp(how) {
+    if (summed || !tappedAt) return;
+    summed = how !== "page left"; // "Back" can bring the page to life again
+    if (!wasConnected) explain(`${how}, NEVER CONNECTED`);
+    else {
+      log(`[call] ${how}: ${Math.round((Date.now() - health.since) / 60_000)} min since connected, last path ${health.path}`
+        + `, checks over TURN ${health.overTurn} of ${health.checks}, lowest fps ${health.lowestFps ?? "?"}`
+        + `, lost packets ${health.lost ?? "?"}, video stalls ${health.stalls}`);
+    }
+    flushLogs();
+  }
+  beforeLeaving(() => sumUp("page left"));
+  for (const type of ["online", "offline"]) {
+    window.addEventListener(type, () => {
+      log("[ui] network:", type);
+      if (type === "online") signaling.wake();
+    });
+  }
+
   let healthTimer = null;
   // Centralised teardown — clear every timer we own. Called from peer-left,
   // hangup, replaced, and beforeunload so timers don't fire on a torn-down
   // call (which would dereference call.pc=null and throw).
   function stopAllTimers() {
+    if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
     if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
     if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
     if (peerLostTimer) { clearInterval(peerLostTimer); peerLostTimer = null; }
@@ -470,23 +531,26 @@ async function loadConfig(btnJoin) {
   // Media-health monitor. The "video disappears after ~50 min" reports show
   // the connection staying "connected" while frames stop — a media-layer
   // freeze that connection-state logging can't see. This polls getStats every
-  // 15s, logs a compact line (so a long call is captured), and auto-recovers a
+  // 15s, logs every fourth check (all of them around a failure), and recovers a
   // stalled inbound video: host ICE-restarts; guest asks the host to via a
   // "renegotiate" signal (the host can't see the guest's inbound freeze).
-  // Only START emitting the periodic [health] line this long into the call —
-  // the video-freeze reports are ~50 min in, so the first half hour of stats
-  // is just noise. Stall detection / auto-recovery still runs from the start.
-  const HEALTH_LOG_AFTER_MS = 30 * 60 * 1000;
-  let _healthStart = 0;
-  let _prevInboundFrames = -1, _prevBytes = 0, _stalls = 0;
+  const LOG_EVERY_CHECKS = 4;
+  const BAD_FPS = 10;
+  const health = { since: 0, checks: 0, overTurn: 0, stalls: 0, lowestFps: null, lost: null, path: "?", unlogged: [], wasBad: false };
+  /** The checks not logged yet, with their own times: what led to a failure. */
+  function logHealth() {
+    for (const line of health.unlogged.splice(0)) log(line);
+  }
+  let _prevInboundFrames = -1, _prevBytes = 0, _prevAudioBytes = 0, _stalls = 0;
   async function pollHealth() {
     if (peerEnded || !call.pc || typeof call.pc.getStats !== "function") return;
-    let inV, outV, pair;
+    let inV, inA, outV, pair;
     const locals = new Map(), remotes = new Map();
     try {
       const stats = await call.pc.getStats();
       stats.forEach((r) => {
         if (r.type === "inbound-rtp" && r.kind === "video") inV = r;
+        else if (r.type === "inbound-rtp" && r.kind === "audio") inA = r;
         else if (r.type === "outbound-rtp" && r.kind === "video") outV = r;
         else if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") pair = r;
         else if (r.type === "local-candidate") locals.set(r.id, r);
@@ -501,17 +565,29 @@ async function loadConfig(btnJoin) {
     const kbps = _prevBytes ? Math.round((bytes - _prevBytes) * 8 / 15 / 1000) : 0;
     const lct = call.localStream?.getVideoTracks?.()[0];
     const rct = call.remoteStream?.getVideoTracks?.()[0];
-    // Skip the periodic line for the first 30 min to avoid noise; the freeze
-    // we're hunting happens later. (Stall detection below still runs.)
-    if (performance.now() - _healthStart >= HEALTH_LOG_AFTER_MS) {
-      log(`[health] ${call.pc.connectionState} pair=${lt || "?"}/${rt || "?"} rtt=${rtt}`
-        + ` in{fps=${inV?.framesPerSecond ?? "?"} dec=${frames ?? "?"} lost=${inV?.packetsLost ?? "?"}`
-        + ` ${inV?.frameWidth || "?"}x${inV?.frameHeight || "?"} ${kbps}kbps}`
-        + ` out{fps=${outV?.framesPerSecond ?? "?"} sent=${outV?.framesSent ?? "?"}}`
-        + ` cam{ready=${lct?.readyState || "?"} muted=${lct?.muted}}`
-        + ` rmt{muted=${rct?.muted}}`);
-    }
+    const fps = inV?.framesPerSecond;
+    const audioBytes = inA?.bytesReceived ?? 0;
+    const audioKbps = Math.round((audioBytes - _prevAudioBytes) * 8 / 15 / 1000);
+    health.unlogged.push(`[health] ${new Date().toISOString().slice(11, 19)} ${call.pc?.connectionState} pair=${lt || "?"}/${rt || "?"} rtt=${rtt}`
+      + ` in{fps=${fps ?? "?"} dec=${frames ?? "?"} lost=${inV?.packetsLost ?? "?"}`
+      + ` ${inV?.frameWidth || "?"}x${inV?.frameHeight || "?"} ${kbps}kbps audio=${audioKbps}kbps}`
+      + ` out{fps=${outV?.framesPerSecond ?? "?"} sent=${outV?.framesSent ?? "?"}}`
+      + ` cam{ready=${lct?.readyState || "?"} muted=${lct?.muted}}`
+      + ` rmt{muted=${rct?.muted}}`);
+    health.checks++;
+    if (lt === "relay" || rt === "relay") health.overTurn++;
+    if (lt) health.path = `${lt}/${rt}`;
+    health.lost = inV?.packetsLost ?? health.lost;
+    // With their camera off or our page hidden few frames are no news.
+    const countsFrames = typeof fps === "number" && peerCamBadge.hidden && !document.hidden;
+    if (countsFrames) health.lowestFps = Math.min(health.lowestFps ?? fps, fps);
+    const isBad = countsFrames && fps < BAD_FPS;
+    if (isBad && !health.wasBad) logHealth();
+    else if (health.checks % LOG_EVERY_CHECKS === 0) log(health.unlogged.splice(0).at(-1));
+    health.wasBad = isBad;
     _prevBytes = bytes;
+    _prevAudioBytes = audioBytes;
+    if (!call.pc) return; // hung up while the numbers were collected
 
     // Stall detection: frames not advancing while "connected" and the peer
     // isn't intentionally muted/off.
@@ -519,6 +595,8 @@ async function loadConfig(btnJoin) {
       if (frames === _prevInboundFrames) {
         _stalls++;
         if (_stalls >= 2) { // ~30s without a new decoded frame
+          health.stalls++;
+          logHealth();
           warn("[health] inbound video STALLED ~30s — recovering (role=" + call.role + ")");
           if (call.role === "host") {
             call.createOffer({ iceRestart: true }).catch((err) => warn("[health] stall ICE restart failed", err));
@@ -537,37 +615,31 @@ async function loadConfig(btnJoin) {
   function startHealthMonitor() {
     if (healthTimer) return;
     _prevInboundFrames = -1; _prevBytes = 0; _stalls = 0;
-    _healthStart = performance.now();
-    log("[health] monitor started (periodic stats begin after "
-      + Math.round(HEALTH_LOG_AFTER_MS / 60000) + " min)");
+    health.since ||= Date.now();
     healthTimer = setInterval(pollHealth, 15_000);
   }
   call.addEventListener("connection-state", (e) => {
-    log("[call] connection-state →", e.detail);
     if (peerEnded) return;
     if (e.detail === "connected") {
+      if (!wasConnected) log("[call] connected,", sinceTap());
+      wasConnected = true;
+      clearTimeout(connectTimer);
+      connectTimer = null;
       hideBanner();
       if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
       startHealthMonitor();
     }
     if (e.detail === "failed") {
       showBanner(t("status.connectionFailed"), peerLostTimer ? 0 : 6000);
-      call.dumpIceStats("on failed").catch(() => {});
-      if (call.role === "host" && !recoverTimer) {
-        recoverTimer = setTimeout(async () => {
-          recoverTimer = null;
-          // call.pc can be null if the user hung up while the timer was
-          // armed; bail out cleanly in that case.
-          if (peerEnded || !call.pc || call.pc.connectionState !== "failed") return;
-          warn("[call] still failed after 30s — performing ICE restart");
-          try { await call.createOffer({ iceRestart: true }); }
-          catch (err) { error("[call] ICE restart failed:", err); }
-        }, 30_000);
-      }
+      logHealth();
+      explain("failed");
+      recoverIn(5000);
     }
     if (e.detail === "disconnected") {
       // disconnected is transient — pc may recover on its own within a few
       // seconds. Don't tear down, just show a soft indicator.
+      logHealth();
+      explain("disconnected");
       showBanner(t("status.reconnecting"));
     }
   });
@@ -586,6 +658,8 @@ async function loadConfig(btnJoin) {
   signaling.addEventListener("replaced", () => {
     // Another tab / refresh from us claimed this seat. This tab is done, so
     // the banner stays: it is the only thing that explains the dead screen.
+    log("[signaling] replaced by another tab of this device");
+    sumUp("replaced");
     peerEnded = true;
     stopAllTimers();
     showBanner(t("status.replaced"));
@@ -599,7 +673,7 @@ async function loadConfig(btnJoin) {
     hideBanner();
     call.role = role;
     const hadCall = !!call.pc?.remoteDescription;
-    if (hasPeer) peerIsBack();
+    if (hasPeer) { peerIsBack(); expectConnection(); }
     else if (hadCall) waitForPeer();
     try {
       await call.start({ role }); // no-op if pc already exists
@@ -618,7 +692,6 @@ async function loadConfig(btnJoin) {
         });
       }
     } catch (err) {
-      error("[ui] media acquire failed:", err);
       handleMediaError(err);
     }
   });
@@ -655,6 +728,7 @@ async function loadConfig(btnJoin) {
   function endByPeer(via) {
     if (peerEnded) return;
     log("[call] peer ended the call (via " + via + ")");
+    sumUp("ended by the peer");
     peerEnded = true;
     stopAllTimers();
     signaling.bye();
@@ -707,6 +781,7 @@ async function loadConfig(btnJoin) {
   signaling.addEventListener("peer-joined", async () => {
     if (peerEnded) return;
     peerIsBack();
+    expectConnection();
     if (call.role !== "host") return;
     hideBanner();
     try {
@@ -841,6 +916,7 @@ async function loadConfig(btnJoin) {
     }
   });
   btnHangup.addEventListener("click", () => {
+    sumUp("ended here");
     peerEnded = true;
     stopAllTimers();
     const byeSent = call.sendBye(); // P2P bye over the data channel
@@ -1047,13 +1123,11 @@ async function loadConfig(btnJoin) {
         remoteAudio.srcObject = new MediaStream(audioTracks);
       }
       remoteVideo.muted = true;
-      remoteAudio.play?.().catch(() => {});
-      log("[audio] background audio ON");
+      remoteAudio.play?.().catch((err) => warn("[audio] no sound in the background:", err));
     } else {
       remoteAudio.pause?.();
       try { remoteAudio.srcObject = null; } catch {}
       remoteVideo.muted = false;
-      log("[audio] background audio OFF");
     }
   }
 
@@ -1080,6 +1154,7 @@ async function loadConfig(btnJoin) {
       // and fights the manual fullscreen→PiP button. PiP is user-initiated
       // via the fullscreen button instead.
     } else {
+      signaling.wake();
       // Foreground: video element is the sole, un-muted audio source again.
       setBackgroundAudio(false);
       // The remote video is left paused after a background suspend / PiP
@@ -1103,7 +1178,6 @@ async function loadConfig(btnJoin) {
     if (_remoteRestoreInProgress) return;
     const stream = remoteVideo.srcObject || call.remoteStream;
     if (!stream || !(stream.getVideoTracks && stream.getVideoTracks().length)) {
-      log("[ui] restore: no remote video to restore");
       return;
     }
     // The element often reports paused=false yet renders a frozen frame after
@@ -1111,7 +1185,6 @@ async function loadConfig(btnJoin) {
     // null→reset→play re-attach. Guarded so overlapping triggers (PiP-exit +
     // visibility) don't race on srcObject.
     _remoteRestoreInProgress = true;
-    log("[ui] restore remote video (paused=" + remoteVideo.paused + ")");
     remoteVideo.srcObject = null;
     setTimeout(() => {
       remoteVideo.srcObject = stream;
@@ -1119,7 +1192,7 @@ async function loadConfig(btnJoin) {
       let attempts = 0;
       const tryPlay = () => {
         remoteVideo.play()
-          .then(() => { log("[ui] remote video playing"); _remoteRestoreInProgress = false; })
+          .then(() => { _remoteRestoreInProgress = false; })
           .catch((err) => {
             if (attempts++ < 5) setTimeout(tryPlay, 200);
             else { warn("[ui] remote video play failed", err); _remoteRestoreInProgress = false; }
@@ -1349,6 +1422,7 @@ async function loadConfig(btnJoin) {
   });
 
   function handleMediaError(err) {
+    warn("[ui] the call did not start:", err);
     if (err?.name === "NotAllowedError") {
       document.getElementById("perm-modal").hidden = false;
     } else if (err?.name === "NotFoundError") {
@@ -1451,7 +1525,7 @@ async function loadConfig(btnJoin) {
     await call.createOffer();
     inviteId = crypto.randomUUID().slice(0, 8);
     const code = await pack({ id: inviteId, sdp: await call.completeDescription(), iceServers });
-    log("[link] invitation ready, characters:", code.length);
+    log(`[link] invitation ${inviteId} ready, characters: ${code.length}, addresses: ${call.pc.iceGatheringState}`);
     showLinkStep("link.inviteText", "link.sendInvite", linkUrl("i", code), true);
   }
 
@@ -1462,13 +1536,15 @@ async function loadConfig(btnJoin) {
     call.role = "guest";
     await call.handleOffer({ type: "offer", sdp });
     const code = await pack({ id, sdp: await call.completeDescription() });
-    log("[link] reply ready, characters:", code.length);
+    log(`[link] reply to ${String(id).slice(0, 8)} ready, characters: ${code.length}, addresses: ${call.pc.iceGatheringState}`);
     showLinkStep("link.replyText", "link.sendReply", linkUrl("a", code), false);
   }
 
   async function takeReply(text, { fromTab = false } = {}) {
     const code = findCode(text, "a");
-    if (!code || !inviteId || call.pc?.remoteDescription) return;
+    if (!code) return;
+    if (!inviteId) { log("[link] a reply came, but this page has made no invitation: was it reloaded?"); return; }
+    if (call.pc?.remoteDescription) return;
     try {
       const { id, sdp } = await unpack(code);
       if (id !== inviteId) {
@@ -1476,7 +1552,8 @@ async function loadConfig(btnJoin) {
         throw new Error("reply to another invitation");
       }
       await call.handleAnswer({ type: "answer", sdp });
-      log("[link] reply accepted");
+      log("[link] reply accepted, invitation", id);
+      expectConnection();
       linkText.textContent = t("link.connecting");
     } catch (err) {
       warn("[link] reply not accepted:", err);
@@ -1495,6 +1572,8 @@ async function loadConfig(btnJoin) {
 
   const btnByLink = document.getElementById("btn-by-link");
   btnByLink.addEventListener("click", async () => {
+    log("[ui] tap: call by link");
+    tappedAt = Date.now();
     btnByLink.disabled = true;
     try {
       attachLocalStream(await call.acquireMedia());
@@ -1520,6 +1599,8 @@ async function loadConfig(btnJoin) {
   // Tap-to-join flow — see commit history for the iOS-Safari rationale.
   const joinOverlay = document.getElementById("join-overlay");
   btnJoin.addEventListener("click", async () => {
+    log("[ui] tap: join");
+    tappedAt = Date.now();
     btnJoin.disabled = true;
     try {
       // acquireMedia bakes the current quality preset's resolution into

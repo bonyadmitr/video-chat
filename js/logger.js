@@ -43,7 +43,15 @@ function flush() {
 setInterval(flush, 2000);
 // Not sendBeacon: it says "true" with no network at all, and the lines about the
 // broken network would be dropped as delivered.
-window.addEventListener("pagehide", () => { flush(); sendUnsent({ keepalive: true }); });
+let lastWords = () => {};
+/** fn runs when the page is left, before the lines are sent for the last time. */
+export function beforeLeaving(fn) { lastWords = fn; }
+window.addEventListener("pagehide", () => {
+  lastWords();
+  push("LOG", ["[ui] page is being left"]); // without it a crash looks the same
+  flush();
+  sendUnsent({ keepalive: true });
+});
 window.addEventListener("beforeunload", flush);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") { flush(); sendUnsent({ keepalive: true }); }
@@ -53,7 +61,12 @@ document.addEventListener("visibilitychange", () => {
 // and forward a file. Lines wait here, also across page loads, until the
 // server confirms them: they matter most when the network is bad.
 const UNSENT_KEY = "webvideochat.unsent"; // boot.js writes here too
-const MAX_UNSENT = 500;
+// Each is [line, page, room], or a bare line from boot.js and older versions.
+// The start of a call explains why it failed, so it has to fit in here even when
+// the server is closed for the whole call.
+const MAX_UNSENT = 2000;
+// A bad network has to manage a batch in SEND_TIMEOUT_MS, and a page being
+// closed may send 64 KB at most.
 const BATCH_LINES = 50;
 const SEND_EVERY_MS = 5000;
 const SEND_TIMEOUT_MS = 10_000;
@@ -68,32 +81,44 @@ function takeUnsent() {
   }
 }
 
-function packBatch(lines) {
+const currentRoom = () => roomFromAddress() || null;
+const textOf = (entry) => (Array.isArray(entry) ? entry[0] : entry);
+
+/** The oldest lines, all of one page: another page may have been another call. */
+function nextBatch() {
+  const origin = (entry) => (Array.isArray(entry) ? entry.slice(1) : [PAGE_ID, currentRoom()]);
+  const [page, room] = origin(unsent[0]);
+  const end = unsent.findIndex((entry) => { const [p, r] = origin(entry); return p !== page || r !== room; });
+  return { page, room, lines: unsent.slice(0, end < 0 ? BATCH_LINES : Math.min(end, BATCH_LINES)).map(textOf) };
+}
+
+function packBatch(batch) {
   let clientId = null;
   try { clientId = localStorage.getItem("webvideochat.clientId"); } catch { /* storage blocked */ }
-  const room = roomFromAddress() || null;
-  return JSON.stringify({ clientId, page: PAGE_ID, room, lines });
+  return JSON.stringify({ clientId, ...batch });
 }
 
 let sending = false;
 async function sendUnsent({ keepalive = false } = {}) {
   if (sending || !unsent.length) return;
   sending = true;
-  const lines = unsent.slice(0, BATCH_LINES);
+  const batch = nextBatch();
   try {
     const res = await fetch(serverUrl("/log"), {
-      method: "POST", body: packBatch(lines), keepalive, signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      method: "POST", body: packBatch(batch), keepalive, signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
     // 400 and 413: the server will never take this batch, and keeping it would
     // block everything behind it.
-    if (res.ok || res.status === 400 || res.status === 413) dropSent(lines);
+    if (res.ok || res.status === 400 || res.status === 413) dropSent(batch.lines);
+    sending = false;
+    if (res.ok && !keepalive) await sendUnsent(); // the lines of the next page
   } catch { /* offline or blocked: the next tick retries */ }
   sending = false;
 }
 
 function dropSent(lines) {
   const sent = new Set(lines);
-  for (let i = unsent.length - 1; i >= 0; i--) if (sent.has(unsent[i])) unsent.splice(i, 1);
+  for (let i = unsent.length - 1; i >= 0; i--) if (sent.has(textOf(unsent[i]))) unsent.splice(i, 1);
   dirty = true;
   flush();
 }
@@ -122,7 +147,7 @@ function push(level, args) {
     .join(" ");
   const line = `${time} ${level.padEnd(5)} ${text}`;
   buffer.push(line);
-  unsent.push(line);
+  unsent.push([line, PAGE_ID, currentRoom()]);
   if (unsent.length > MAX_UNSENT) unsent.splice(0, unsent.length - MAX_UNSENT);
   if (buffer.length > MAX_LINES) buffer.splice(0, buffer.length - MAX_LINES);
   dirty = true;

@@ -37,6 +37,8 @@ export const QUALITY_PRESETS = {
   },
 };
 
+const SUMMARY_AFTER_MS = 10_000;
+
 // On a phone the browser and the system choose the microphone themselves, and
 // "iPhone Microphone" there is the right one, not a phone lying nearby.
 const isPhone = () => /iPhone|iPod|Android/.test(navigator.userAgent);
@@ -119,8 +121,8 @@ export class Call extends EventTarget {
     }
     const offer = await this.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
     await this.pc.setLocalDescription(offer);
-    log(`[sig] offer sent${iceRestart ? " (ICE restart)" : ""}`);
-    this.sendSignal({ type: "offer", sdp: offer });
+    this.offeredAt = Date.now();
+    this._sendDescription(offer, iceRestart ? " (ICE restart)" : "");
   }
 
   /**
@@ -261,7 +263,8 @@ export class Call extends EventTarget {
   }
 
   _wirePc() {
-    this._localCandTypes = { host: 0, srflx: 0, relay: 0, prflx: 0 };
+    this._silent = new Set();
+    this._resetGathering();
     this.pc.addEventListener("icecandidate", (e) => {
       if (e.candidate) {
         const type = e.candidate.type
@@ -269,14 +272,19 @@ export class Call extends EventTarget {
           || "?";
         if (type in this._localCandTypes) this._localCandTypes[type]++;
         // Russian providers cut UDP: whether TURN answered over udp, tcp or
-        // tls decides if a call from there can work at all.
-        if (type === "relay") log(`[ice] relay candidate via ${e.candidate.relayProtocol || "?"} ${e.candidate.url || ""}`);
-        this.sendSignal({ type: "ice", candidate: e.candidate.toJSON() });
+        // tls decides if a call from there can work at all. Safari names no
+        // server, there the address of the relay tells which TURN it was.
+        const url = e.candidate.url || e.url;
+        if (type === "srflx") this._answered.add(url || "STUN (not named)");
+        if (type === "relay") {
+          this._answered.add(url ? `${url} (${e.candidate.relayProtocol || "?"})` : `TURN at ${e.candidate.address || "?"}`);
+        }
+        if (!this.sendSignal({ type: "ice", candidate: e.candidate.toJSON() })) this._unsentCandidates++;
       } else {
         // Null candidate = gathering finished. Summarise what we found —
         // a "relay: 0" here means TURN never produced a relay candidate,
         // which is the smoking gun for cross-NAT calls that can't connect.
-        log("[ice] gathering complete, local candidates:", JSON.stringify(this._localCandTypes));
+        this._logGathering("complete");
         const hasTurn = (this.iceServers || []).some((s) => {
           const u = Array.isArray(s.urls) ? s.urls : [s.urls];
           return u.some((x) => /^turns?:/.test(String(x)));
@@ -293,13 +301,18 @@ export class Call extends EventTarget {
     });
     // Safari has no such event; there a dead TURN shows only as "relay: 0".
     this.pc.addEventListener("icecandidateerror", (e) => {
-      warn(`[ice] ${e.url || "?"} failed: ${e.errorCode} ${e.errorText || ""}`);
+      // 701: no answer. One comes from every network interface of the device.
+      if (e.errorCode !== 701) { warn(`[ice] ${e.url || "?"} failed: ${e.errorCode} ${e.errorText || ""}`); return; }
+      this._silent.add(e.url || "?");
+      this._silentTimer ??= setTimeout(() => this._logSilent(), SUMMARY_AFTER_MS);
     });
     this.pc.addEventListener("iceconnectionstatechange", () => {
       log("[ice] connection-state →", this.pc.iceConnectionState);
     });
     this.pc.addEventListener("icegatheringstatechange", () => {
-      log("[ice] gathering-state →", this.pc.iceGatheringState);
+      if (this.pc.iceGatheringState !== "gathering") return;
+      this._resetGathering();
+      this._gatheringTimer = setTimeout(() => this._logGathering("still going"), SUMMARY_AFTER_MS);
     });
     this.pc.addEventListener("signalingstatechange", () => {
       log("[pc] signaling-state →", this.pc.signalingState);
@@ -318,6 +331,39 @@ export class Call extends EventTarget {
       this.dataChannel = e.channel;
       this._wireDataChannel(this.dataChannel);
     });
+  }
+
+  _resetGathering() {
+    clearTimeout(this._gatheringTimer);
+    this._localCandTypes = { host: 0, srflx: 0, relay: 0, prflx: 0 };
+    this._answered = new Set(); // STUN and TURN servers that gave an address
+    this._unsentCandidates = 0;
+  }
+
+  _logGathering(state) {
+    clearTimeout(this._gatheringTimer);
+    log(`[ice] gathering ${state}, local candidates: ${JSON.stringify(this._localCandTypes)}`
+      + (this._unsentCandidates ? `, not sent: ${this._unsentCandidates}` : "")
+      + `, answered: ${[...this._answered].join(" ") || "nobody"}`);
+  }
+
+  // Not "dead": over another interface the same server may well have answered.
+  _logSilent() {
+    this._silentTimer = null;
+    log(`[ice] no answer on some network interface: ${[...this._silent].join(" ")}`);
+    this._silent.clear();
+  }
+
+  /** What stands between us and a connection, in one line. */
+  describe() {
+    const { pc } = this;
+    if (!pc) return "no connection was started";
+    // Those that came one by one are in the description too, the browser adds them.
+    const theirs = {};
+    for (const [, type] of (pc.remoteDescription?.sdp ?? "").matchAll(/ typ (\w+)/g)) theirs[type] = (theirs[type] ?? 0) + 1;
+    return `role=${this.role} pc=${pc.connectionState} ice=${pc.iceConnectionState} signaling=${pc.signalingState}`
+      + ` ours=${pc.localDescription?.type ?? "none"} theirs=${pc.remoteDescription?.type ?? "none"}`
+      + ` candidates ours=${JSON.stringify(this._localCandTypes)} theirs=${JSON.stringify(theirs)}`;
   }
 
   // On a successful connection, log which candidate pair actually won and
@@ -339,13 +385,18 @@ export class Call extends EventTarget {
         else if (r.type === "candidate-pair") pairs.push(r);
       });
       if (!pairs.length) { log(`[ice-diag] ${label}: no candidate pairs`); return; }
-      const lines = pairs.map((p) => {
+      // Dozens of pairs do not fit into the 2000 characters the server keeps.
+      const groups = new Map();
+      for (const p of pairs) {
         const l = locals.get(p.localCandidateId);
         const rem = remotes.get(p.remoteCandidateId);
-        return `${l?.candidateType || "?"}/${l?.protocol || "?"}→${rem?.candidateType || "?"}`
-          + ` ${p.state}${p.nominated ? " NOM" : ""} req=${p.requestsSent ?? "?"} resp=${p.responsesReceived ?? "?"}`;
-      });
-      log(`[ice-diag] ${label} (${pairs.length} pairs): ${lines.join(" | ")}`);
+        const kind = `${l?.candidateType || "?"}/${l?.relayProtocol || l?.protocol || "?"}→${rem?.candidateType || "?"}`
+          + ` ${p.state}${p.nominated ? " NOM" : ""}`;
+        const g = groups.get(kind) ?? { count: 0, sent: 0, received: 0 };
+        groups.set(kind, { count: g.count + 1, sent: g.sent + (p.requestsSent ?? 0), received: g.received + (p.responsesReceived ?? 0) });
+      }
+      log(`[ice-diag] ${label} (${pairs.length} pairs): `
+        + [...groups].map(([kind, g]) => `${kind} x${g.count} req=${g.sent} resp=${g.received}`).join(" | "));
     } catch (err) {
       warn("[ice-diag] getStats failed", err);
     }
@@ -484,8 +535,13 @@ export class Call extends EventTarget {
     }
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
-    log("[sig] answer sent");
-    this.sendSignal({ type: "answer", sdp: answer });
+    this._sendDescription(answer);
+  }
+
+  _sendDescription(sdp, note = "") {
+    const way = this.sendSignal({ type: sdp.type, sdp });
+    if (way) log(`[sig] ${sdp.type}${note} sent over ${way}`);
+    else log(`[sig] ${sdp.type}${note} ready, nothing to send it over`); // a call by link: it goes into the link
   }
 
   async handleAnswer(sdp) {
@@ -669,6 +725,8 @@ export class Call extends EventTarget {
 
   hangup() {
     this.ended = true;
+    clearTimeout(this._gatheringTimer);
+    clearTimeout(this._silentTimer);
     try { this.dataChannel?.close(); } catch {}
     try { this.pc?.close(); } catch {}
     for (const t of this.localStream?.getTracks() || []) t.stop();

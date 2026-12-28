@@ -47,7 +47,7 @@
     try {
       var unsent = JSON.parse(localStorage.getItem("webvideochat.unsent") || "[]");
       unsent.push(line);
-      localStorage.setItem("webvideochat.unsent", JSON.stringify(unsent.slice(-500)));
+      localStorage.setItem("webvideochat.unsent", JSON.stringify(unsent.slice(-2000)));
     } catch (e) { /* storage blocked */ }
     showNote();
   }

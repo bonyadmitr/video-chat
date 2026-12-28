@@ -54,6 +54,6 @@ export function turnForLink(iceServers) {
   const company = (url) => url.split(":")[1].split(".").slice(-2).join(".");
   const stun = iceServers.flatMap((s) => s.urls).filter((u) => u.startsWith("stun:"))
     .filter((u, i, all) => all.findIndex((other) => company(other) === company(u)) === i)
-    .slice(0, 2);
+    .slice(0, 3);
   return [...(stun.length ? [{ urls: stun }] : []), ...(best ? [best] : [])];
 }

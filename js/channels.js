@@ -40,7 +40,7 @@ export class Channels extends EventTarget {
     const on = (type, fn) => this.server.addEventListener(type, (e) => fn(e.detail));
     on("open", (detail) => this._emit("open", detail));
     on("reconnecting", (detail) => {
-      if (this.joinedServer) this.serverLostAt = Date.now();
+      if (this.joinedServer) { this.serverLostAt = Date.now(); this.relay.wake(); }
       this.joinedServer = null;
       if (this.active === "server" && !this.relay.ready) this._emit("reconnecting", detail);
     });
@@ -97,6 +97,14 @@ export class Channels extends EventTarget {
   }
 
   _emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
+
+  /** The network or the page has come back. */
+  wake() { this.relay.wake(); }
+
+  describe() {
+    return `path=${this.active} server=${this._hasServer()} peerOnServer=${!!this.serverPeer}`
+      + ` publicServers=${this.relay.readyCount}/${this.relay.servers.length} peerOnPublic=${!!this.relay.peer}`;
+  }
 
   _finish(type, detail) {
     clearInterval(this.aloneTimer);
@@ -183,11 +191,14 @@ export class Channels extends EventTarget {
     this.linkSend = send;
   }
 
+  get canSend() { return !!(this.joinedServer || this.relay.peer); }
+
+  /** Returns the way the message went, false if there was none. */
   send(msg) {
-    if (this.active === "link") return this.linkSend(msg);
+    if (this.active === "link") return this.linkSend(msg) && "the call itself";
     // deviceId: the other side has to tell its peer from a third person.
-    const overServer = () => this.server.send({ ...msg, deviceId: this.deviceId });
-    const overRelay = () => this.relay.signal(msg);
+    const overServer = () => this.server.send({ ...msg, deviceId: this.deviceId }) && "server";
+    const overRelay = () => this.relay.signal(msg) && "public servers";
     // Back the way the last message came: after a reload the other side can be
     // on our server again while we still see its old page on the public ones.
     return (this.replyVia ?? this.active) === "relay" ? overRelay() || overServer() : overServer() || overRelay();
