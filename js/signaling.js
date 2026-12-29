@@ -163,7 +163,9 @@ export class Signaling extends EventTarget {
       else if (this.announced) { this.announced = false; this._emit("peer-left", { bye: msg.bye === true }); }
     } else if (typeof msg.box === "string") {
       await this._open(msg);
-    } else if (msg.type === "stranger" || FINAL_TYPES.has(msg.type)) {
+    } else if (msg.type === "stranger") {
+      this._emit("stranger"); // who it was only a signed message can say
+    } else if (FINAL_TYPES.has(msg.type)) {
       this._emit(msg.type, msg);
     }
   }
@@ -179,7 +181,7 @@ export class Signaling extends EventTarget {
   }
 
   _onHello({ from, with: named, deviceId }) {
-    if (!this.accepts(deviceId)) { this._emit("stranger"); return; }
+    if (!this.accepts(deviceId)) { this._emit("stranger", { deviceId }); return; }
     if (named !== this.pageId || this.greeted !== from) {
       this.greeted = from;
       this._hello();

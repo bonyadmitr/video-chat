@@ -589,6 +589,7 @@ async function loadConfig(btnJoin) {
   function stopAllTimers() {
     if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
     clearTimeout(codeTimer);
+    stopAsking();
     if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
     if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
     clearInterval(routeTimer);
@@ -702,6 +703,8 @@ async function loadConfig(btnJoin) {
       signaling.holdPeer();
       noteDevice(signaling.callDevice);
       expectCode();
+      stopAsking();
+      if (strangerUntold) tellOfStranger();
       if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
       startHealthMonitor();
     }
@@ -710,13 +713,15 @@ async function loadConfig(btnJoin) {
       logHealth();
       explain("failed");
       recoverIn(5000);
+      askWhomToLetIn();
     }
     if (e.detail === "disconnected") {
       // disconnected is transient — pc may recover on its own within a few
       // seconds. Don't tear down, just show a soft indicator.
       logHealth();
       explain("disconnected");
-      showBanner(t("status.reconnecting"));
+      showBanner(t(peerLostTimer ? "status.peerGone" : "status.reconnecting"));
+      askWhomToLetIn();
     }
   });
 
@@ -784,11 +789,12 @@ async function loadConfig(btnJoin) {
   function waitForPeer() {
     if (peerEnded || peerLostTimer) return;
     log("[call] peer lost the signaling server, pc is", call.pc?.connectionState);
-    if (call.pc?.connectionState !== "connected") showBanner(t("status.reconnecting"));
+    if (call.pc?.connectionState !== "connected") showBanner(t("status.peerGone"));
     // Counted in checks, not by the clock: iOS stops timers in a frozen tab, and
     // the first check after it wakes up must not end the call.
     let missed = 0;
     peerLostTimer = setInterval(() => {
+      if (shownAlarm === "letIn") { missed = 0; return; } // the question is not answered yet
       missed = call.pc?.connectionState === "connected" ? 0 : missed + 1;
       if (missed * PEER_CHECK_MS >= PEER_RETURN_MS) endByPeer("no return in time");
     }, PEER_CHECK_MS);
@@ -880,28 +886,84 @@ async function loadConfig(btnJoin) {
 
   // --- Is it the right person, and nobody in between (check.js) ---
   const alarmModal = document.getElementById("alarm-modal");
-  const ALARMS = ["stranger", "limit", "middle"]; // the last is the worst: nothing may cover it
+  const btnAdmit = document.getElementById("alarm-admit");
+  const btnStay = document.getElementById("alarm-stay");
+  const btnEnd = document.getElementById("alarm-end");
+  const ALARMS = ["stranger", "letIn", "limit", "middle"]; // the last is the worst: nothing may cover it
   let shownAlarm = null;
   function showAlarm(kind) {
-    if (!alarmModal.hidden && ALARMS.indexOf(kind) < ALARMS.indexOf(shownAlarm)) return;
+    if (ALARMS.indexOf(kind) < ALARMS.indexOf(shownAlarm)) return;
     shownAlarm = kind;
     setText("alarm-title", `alarm.${kind}Title`);
     setText("alarm-body", `alarm.${kind}`);
+    setText("alarm-stay", kind === "letIn" ? "alarm.keepOut" : "alarm.stay");
+    const isDanger = kind === "limit" || kind === "middle";
+    alarmModal.classList.toggle("alarm", isDanger);
+    btnEnd.className = isDanger ? "danger" : "secondary";
+    btnStay.className = kind === "stranger" ? "" : "secondary";
+    btnAdmit.hidden = kind !== "letIn";
+    btnEnd.hidden = kind === "letIn";
     alarmModal.hidden = false;
   }
-  document.getElementById("alarm-stay").addEventListener("click", () => { alarmModal.hidden = true; });
-  document.getElementById("alarm-end").addEventListener("click", () => { alarmModal.hidden = true; btnHangup.click(); });
+  function closeAlarm() { shownAlarm = null; alarmModal.hidden = true; }
+
+  // The browser notices only seconds later that the other person is gone, and
+  // the stranger can be the same person from another device.
+  const STRANGER_CALM_MS = 10_000;
+  let strangerUntold = false;
+  let strangerTimer = null;
+  function tellOfStranger() {
+    clearTimeout(strangerTimer);
+    strangerTimer = setTimeout(() => {
+      if (!strangerUntold || peerEnded || call.pc?.connectionState !== "connected") return;
+      strangerUntold = false;
+      showAlarm("stranger");
+    }, STRANGER_CALM_MS);
+  }
+  // Whoever closes the browser and opens the link in the app on the home screen
+  // comes from another storage, so as another device. Not at once: a connection
+  // that has only blinked is back in a few seconds.
+  const LET_IN_CHECK_MS = 3000;
+  let letInTimer = null;
+  function askWhomToLetIn() {
+    if (peerEnded || !wasConnected) return;
+    letInTimer ??= setInterval(() => {
+      signaling.askWhoIsThere();
+      if (signaling.knocking) showAlarm("letIn");
+      else if (shownAlarm === "letIn") closeAlarm(); // gone again
+    }, LET_IN_CHECK_MS);
+  }
+  function stopAsking() {
+    clearInterval(letInTimer);
+    letInTimer = null;
+    if (shownAlarm === "letIn") closeAlarm();
+  }
+  btnAdmit.addEventListener("click", () => {
+    closeAlarm();
+    strangerUntold = false;
+    log("[ui] tap: let in");
+    showBanner(t("link.connecting"));
+    signaling.letIn();
+  });
+  btnStay.addEventListener("click", () => {
+    if (shownAlarm === "letIn") { signaling.turnAway(); strangerUntold = false; log("[ui] tap: do not let in"); }
+    closeAlarm();
+  });
+  btnEnd.addEventListener("click", () => { closeAlarm(); btnHangup.click(); });
   signaling.addEventListener("stranger", () => {
     warn("[check] another device with the link tried to get into the call, not let in");
-    showAlarm("stranger");
+    strangerUntold = true;
+    tellOfStranger();
   });
 
   let code = null;
   let codeIsMissing = false;
+  const btnCode = document.getElementById("btn-code");
   function paintCode() {
-    document.getElementById("call-code").textContent = code ? codeInWords(code, getLang())
-      : t(codeIsMissing ? "code.missing" : "code.none");
+    btnCode.hidden = !code && !codeIsMissing;
+    document.getElementById("call-code").textContent = code ? codeInWords(code, getLang()) : t("code.none");
   }
+  btnCode.addEventListener("click", () => showBanner(t(code ? "code.hint" : "code.missing"), 15_000));
   // Whoever has got into the call instead of the right person can simply not
   // answer the check. Not an alarm: in a call by links an old version does not
   // answer either.
@@ -923,7 +985,7 @@ async function loadConfig(btnJoin) {
     notedDevice = id;
     const isKnown = meetDevice(id);
     log(`[check] the device of the other person is ${isKnown ? "known" : "new"}`);
-    if (!isKnown) showBanner(t("code.newDevice"), 15_000, { label: t("code.compare"), onClick: () => btnSettings.click() });
+    if (!isKnown) showBanner(t("code.newDevice"), 15_000);
   }
   paintCode();
   window.addEventListener("langchange", paintCode);
@@ -933,6 +995,7 @@ async function loadConfig(btnJoin) {
       codeIsMissing = false;
       paintCode();
       if (!code) expectCode();
+      else { clearTimeout(codeTimer); codeTimer = null; }
     } else if (detail.deviceId) {
       if (signaling.callDevice && signaling.callDevice !== detail.deviceId) detail.broken = "not the device that set up the call";
       else noteDevice(detail.deviceId); // in a call by links it is known only now
@@ -1560,6 +1623,7 @@ async function loadConfig(btnJoin) {
     settingsModal.hidden = false;
   });
   btnSettingsClose.addEventListener("click", () => { settingsModal.hidden = true; });
+  settingsModal.addEventListener("click", (e) => { if (e.target === settingsModal) settingsModal.hidden = true; });
 
   selectCamera.addEventListener("change", async () => {
     try { await call.setVideoDevice(selectCamera.value); attachLocalStream(call.localStream); }
@@ -1585,9 +1649,7 @@ async function loadConfig(btnJoin) {
     document.getElementById("perm-modal").hidden = true;
     location.reload();
   });
-  document.getElementById("full-dismiss").addEventListener("click", () => {
-    document.getElementById("full-modal").hidden = true;
-  });
+  document.getElementById("full-retry").addEventListener("click", () => location.reload());
 
   // Call-ended modal. Shown both when the local user hangs up and when
   // the peer leaves — gives the user a Rejoin button so they don't have

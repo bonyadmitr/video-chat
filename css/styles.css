@@ -372,11 +372,19 @@ button.danger    { background: var(--danger); }
 .controls button .ico { display: inline-flex; align-items: center; }
 .controls button .ico svg { width: 20px; height: 20px; display: block; }
 .controls button.active { background: var(--accent); }
+/* A line of its own above the buttons on a phone, next to them on a wide screen. */
+.controls .call-code {
+  background: none; color: var(--muted);
+  height: auto; min-height: 0; padding: 0.25rem 0.5rem;
+  font-size: 0.85rem; white-space: nowrap;
+}
+.controls .call-code strong { color: var(--text); }
 .controls button.danger { background: var(--danger); }
 /* Tighten controls on narrow screens — hide labels, keep icons. */
 @media (max-width: 640px) {
   .controls button .lbl { display: none; }
   .controls button { padding: 0; width: var(--tap); justify-content: center; }
+  .controls .call-code { width: 100%; }
 }
 
 .banner {
@@ -392,7 +400,7 @@ button.danger    { background: var(--danger); }
   flex-wrap: wrap;
   row-gap: 0.5rem;
   column-gap: 0.5rem;
-  max-width: calc(100% - 2rem);
+  width: max-content; max-width: calc(100% - 2rem);
   box-sizing: border-box;
   text-align: center;
 }
@@ -419,7 +427,7 @@ button.danger    { background: var(--danger); }
   position: fixed; inset: 0;
   background: rgba(0,0,0,0.6);
   align-items: center; justify-content: center;
-  padding: 1rem; z-index: 10;
+  padding: max(1rem, env(safe-area-inset-top)) 1rem max(1rem, env(safe-area-inset-bottom)); z-index: 10;
 }
 .modal-backdrop:not([hidden]) { display: flex; }
 .modal {
@@ -427,8 +435,17 @@ button.danger    { background: var(--danger); }
   padding: 1.5rem;
   border-radius: var(--radius);
   max-width: 28rem;
+  max-height: 100%; overflow-y: auto; overscroll-behavior: contain;
 }
 .modal h2 { margin-top: 0; }
+/* Stays in sight while the rest scrolls. */
+.modal-header {
+  position: sticky; top: -1.5rem; z-index: 1;
+  display: flex; align-items: center; justify-content: space-between;
+  margin: -1.5rem -1.5rem 1rem; padding: 0.75rem 1.5rem;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.modal-header h2 { margin: 0; }
 .modal .actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
 
 .modal.join { text-align: center; max-width: 24rem; }
@@ -447,8 +464,8 @@ button.danger    { background: var(--danger); }
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 0.5rem;
 }
 #link-text, #join-body, #alarm-body { white-space: pre-line; }
-.alarm { background: rgba(127, 29, 29, 0.94); z-index: 20; }
-#call-code { font-size: 1.15rem; }
+#alarm-modal { z-index: 20; }
+.alarm { background: rgba(127, 29, 29, 0.94); }
 .modal .actions[hidden] { display: none; }
 
 /* Chat panel — fixed to the viewport on every breakpoint. Fixed positioning

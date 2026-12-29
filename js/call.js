@@ -580,7 +580,11 @@ export class Call extends EventTarget {
     // Who waited alone was the host and has made a channel; over the public
     // servers the other one can become the host and brings another. With two
     // there are two checks, and each side shows the code of whichever came last.
-    if (this.dataChannel?.readyState === "connecting") this.dataChannel.close();
+    // And when the page of the other side has crashed, its channel still looks open
+    // here and holds the number the new page takes for its own: that one would
+    // never open, and there would be no code and no chat.
+    const isAnotherPage = !!this.theirs && this.theirs !== fingerprints(sdp.sdp);
+    if (this.dataChannel?.readyState === "connecting" || isAnotherPage) this.dataChannel?.close();
     await this._describeTheirs(sdp);
     if (this.pendingIce.length) {
       log(`[ice] flushing ${this.pendingIce.length} buffered candidate(s)`);

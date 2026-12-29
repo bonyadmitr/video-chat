@@ -113,6 +113,7 @@
     </aside>
 
     <nav class="controls" aria-label="Call controls">
+      <button id="btn-code" type="button" class="call-code" hidden><span data-i18n="code.title">Code</span> <strong id="call-code"></strong></button>
       <button id="btn-mute"   type="button" aria-pressed="false"><span class="ico" data-icon="mic"></span><span class="lbl" data-i18n="ctl.mute">Mute</span></button>
       <button id="btn-cam"    type="button" aria-pressed="false"><span class="ico" data-icon="video"></span><span class="lbl" data-i18n="ctl.camera">Camera</span></button>
       <button id="btn-flip-cam" type="button" hidden><span class="ico" data-icon="flipCamera"></span><span class="lbl" data-i18n="ctl.flipCamera">Flip</span></button>
@@ -157,15 +158,15 @@
     </div>
     <div id="settings-modal" class="modal-backdrop" hidden>
       <div class="modal">
+        <div class="modal-header">
+          <h2 data-i18n="settings.title">Settings</h2>
+          <button id="settings-close" type="button" class="secondary" data-i18n="settings.close">Close</button>
+        </div>
         <div class="lang-switch" id="settings-lang" aria-label="Language">
           <button type="button" data-lang="en">EN</button>
           <button type="button" data-lang="ru">RU</button>
         </div>
-        <h2 data-i18n="settings.title">Settings</h2>
         <p class="settings-room"><span data-i18n="settings.room">Room</span>: <strong id="settings-room-name"></strong> <span class="app-version"></span></p>
-        <p class="settings-code"><span data-i18n="code.title">Code of this call</span>:<br><strong id="call-code"></strong></p>
-        <p class="settings-hint" data-i18n="code.hint"></p>
-        <br>
         <label><span data-i18n="settings.camera">Camera</span><br>
           <select id="select-camera"></select>
         </label>
@@ -205,9 +206,6 @@
           <button id="btn-download-logs" type="button" class="secondary" data-i18n="settings.downloadLogs">Download logs</button>
           <button id="btn-clear-logs" type="button" class="secondary" data-i18n="settings.clearLogs">Clear logs</button>
         </div>
-        <div class="actions">
-          <button id="settings-close" type="button" class="secondary" data-i18n="settings.close">Close</button>
-        </div>
       </div>
     </div>
     <div id="https-modal" class="modal-backdrop" hidden>
@@ -230,13 +228,14 @@
         </div>
       </div>
     </div>
-    <div id="alarm-modal" class="modal-backdrop alarm" hidden>
+    <div id="alarm-modal" class="modal-backdrop" hidden>
       <div class="modal">
         <h2 id="alarm-title"></h2>
         <p id="alarm-body"></p>
         <div class="actions">
-          <button id="alarm-end" type="button" class="danger" data-i18n="alarm.end">End the call</button>
-          <button id="alarm-stay" type="button" class="secondary" data-i18n="alarm.stay">Stay</button>
+          <button id="alarm-admit" type="button" hidden data-i18n="alarm.admit">Let in</button>
+          <button id="alarm-stay" type="button" data-i18n="alarm.stay">Go on with the call</button>
+          <button id="alarm-end" type="button" data-i18n="alarm.end">End the call</button>
         </div>
       </div>
     </div>
@@ -255,8 +254,8 @@
         <h2 data-i18n="modal.full.title">Room is full</h2>
         <p data-i18n="modal.full.body">This call is between two other people.</p>
         <div class="actions">
-          <button id="full-dismiss" type="button" class="secondary" data-i18n="modal.full.dismiss">Dismiss</button>
-          <button type="button" class="go-home" data-i18n="modal.full.start">Start a new call</button>
+          <button id="full-retry" type="button" data-i18n="modal.perm.retry">Try again</button>
+          <button type="button" class="secondary go-home" data-i18n="modal.ended.home">Back to home</button>
         </div>
       </div>
     </div>

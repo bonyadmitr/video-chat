@@ -6,7 +6,12 @@ import { RelaySignaling } from "/video-chat/js/relay.js";
 // not a reason yet to leave it. Coming back to it takes as long, so that a
 // server that flickers does not throw the call from path to path.
 const SERVER_GRACE_MS = 10_000;
-const FULL_PATIENCE_MS = 15_000;
+// A page that iOS has frozen holds its seat for up to a minute, and the person
+// with the other one has to read the question before letting us in.
+const FULL_PATIENCE_MS = 60_000;
+// Whoever is still there says hello at least every 10 s.
+const KNOCK_LASTS_MS = 15_000;
+const MAX_TURNED_AWAY = 3;
 const SIGNALS = ["offer", "answer", "ice", "renegotiate"];
 
 /**
@@ -19,13 +24,15 @@ const SIGNALS = ["offer", "answer", "ice", "renegotiate"];
  * both come to the same answer.
  */
 export class Channels extends EventTarget {
-  constructor(url, { device, getIce, relayOnly = false, relayServers, graceMs = SERVER_GRACE_MS, fullRetryMs = 30_000 }) {
+  constructor(url, { device, getIce, relayOnly = false, relayServers, graceMs = SERVER_GRACE_MS, fullRetryMs = 30_000, knockMs = KNOCK_LASTS_MS }) {
     super();
-    Object.assign(this, { relayOnly, graceMs, fullRetryMs });
+    Object.assign(this, { relayOnly, graceMs, fullRetryMs, knockMs });
     this.active = "server";
     this.joinedServer = null; // detail of the last "joined", while connected
     this.device = device;
     this.callDevice = null; // see holdPeer
+    this.knock = null; // { deviceId, at }: another device that wants to come in
+    this.turnedAway = new Set();
     this.server = new Signaling(url, {
       device,
       accepts: (deviceId) => !this.callDevice || deviceId === this.callDevice,
@@ -75,7 +82,7 @@ export class Channels extends EventTarget {
       });
     }
     on("replaced", (detail) => this._finish("replaced", detail));
-    on("stranger", () => this._stranger());
+    on("stranger", (detail) => this._stranger(detail));
     on("room-full", (detail) => {
       // Our connection blinked, and somebody else took the seat. The person we
       // talk to is still there, on the public servers.
@@ -114,7 +121,7 @@ export class Channels extends EventTarget {
       this.replyVia = "relay";
       this._signal({ ...msg, deviceId: this.relay.peer.deviceId });
     });
-    on("stranger", () => this._stranger());
+    on("stranger", (detail) => this._stranger(detail));
     on("replaced", () => this._finish("replaced"));
   }
 
@@ -131,10 +138,44 @@ export class Channels extends EventTarget {
   holdPeer() { this.callDevice ??= this.describedBy ?? null; }
 
   /** Once is enough: whoever has the link could cover the screen for ever. */
-  _stranger() {
-    if (!this.callDevice || this.strangerSeen) return;
+  _stranger(detail) {
+    if (!this.callDevice) return;
+    const deviceId = detail?.deviceId;
+    // The first one keeps the place while it is there: the question on the screen is about it.
+    if (deviceId && this._mayKnock(deviceId) && (this.knocking ?? deviceId) === deviceId) this.knock = { deviceId, at: Date.now() };
+    if (this.strangerSeen) return;
     this.strangerSeen = true;
     this._emit("stranger");
+  }
+
+  _mayKnock(deviceId) { return !this.turnedAway.has(deviceId) && this.turnedAway.size < MAX_TURNED_AWAY; }
+
+  /** The id of another device that wants to come in and is still there. */
+  get knocking() {
+    return this.knock && Date.now() - this.knock.at < this.knockMs ? this.knock.deviceId : null;
+  }
+
+  /** On our server a page speaks only when spoken to. */
+  askWhoIsThere() { if (this.joinedServer) this.server._hello(); }
+
+  /** The call goes on with the device that has knocked, the one before may not come back. */
+  letIn() {
+    log("[check] let in instead of the one before");
+    this.callDevice = this.knock.deviceId;
+    this.knock = null;
+    this.strangerSeen = false;
+    this.server.peerPage = null;
+    this.relay.forgetPeer();
+    this.active = "server"; // as at the start: the way to the new one is not known yet
+    this.relayPeer = this.relayPeerAt = this.replyVia = null;
+    this.relay._hello();
+    this.askWhoIsThere();
+  }
+
+  /** Not asked about this one again, and after a few about nobody. */
+  turnAway() {
+    if (this.knock) this.turnedAway.add(this.knock.deviceId);
+    this.knock = null;
   }
 
   _emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }

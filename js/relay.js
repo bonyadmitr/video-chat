@@ -420,7 +420,7 @@ export class RelaySignaling extends EventTarget {
   _stranger({ from, deviceId, with: partner }) {
     this._logOnce(deviceId, "a third device is here, not let in");
     if (!this.strangers.has(from)) this.strangers.set(from, Date.now());
-    if (partner === this.pageId || Date.now() - this.strangers.get(from) > STRANGER_PROOF_MS) this._emit("stranger");
+    if (partner === this.pageId || Date.now() - this.strangers.get(from) > STRANGER_PROOF_MS) this._emit("stranger", { deviceId });
   }
 
   _logOnce(who, text) {
