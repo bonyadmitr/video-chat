@@ -138,6 +138,7 @@
           <button id="btn-new-link" type="button" hidden data-i18n="room.makeLink">Make a new link</button>
         </div>
         <button id="btn-by-link" type="button" disabled class="link-button" data-i18n="link.start">Does not connect? Call by link</button>
+        <button type="button" class="link-button go-home" data-i18n="modal.ended.home">Back to home</button>
         <div class="app-version"></div>
       </div>
     </div>
@@ -213,6 +214,9 @@
       <div class="modal">
         <h2 data-i18n="modal.https.title">HTTPS required</h2>
         <p data-i18n="modal.https.body">Safari refuses to access the camera over plain HTTP.</p>
+        <div class="actions">
+          <button type="button" class="secondary go-home" data-i18n="modal.ended.home">Back to home</button>
+        </div>
       </div>
     </div>
     <div id="perm-modal" class="modal-backdrop" hidden>
@@ -222,6 +226,7 @@
         <p data-i18n="modal.perm.desktop">On desktop: click the camera icon in the address bar and allow.</p>
         <div class="actions">
           <button id="perm-retry" type="button" data-i18n="modal.perm.retry">Try again</button>
+          <button type="button" class="secondary go-home" data-i18n="modal.ended.home">Back to home</button>
         </div>
       </div>
     </div>
@@ -241,7 +246,7 @@
         <p id="ended-body" data-i18n="modal.ended.bodyPeerLeft">The other person left the call.</p>
         <div class="actions">
           <button id="ended-rejoin" type="button" data-i18n="modal.ended.rejoin">Rejoin</button>
-          <button id="ended-home" type="button" class="secondary" data-i18n="modal.ended.home">Back to home</button>
+          <button type="button" class="secondary go-home" data-i18n="modal.ended.home">Back to home</button>
         </div>
       </div>
     </div>
@@ -251,7 +256,7 @@
         <p data-i18n="modal.full.body">This call is between two other people.</p>
         <div class="actions">
           <button id="full-dismiss" type="button" class="secondary" data-i18n="modal.full.dismiss">Dismiss</button>
-          <button id="full-home" type="button" data-i18n="modal.full.start">Start a new call</button>
+          <button type="button" class="go-home" data-i18n="modal.full.start">Start a new call</button>
         </div>
       </div>
     </div>

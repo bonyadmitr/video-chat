@@ -315,6 +315,8 @@ async function loadConfig(btnJoin) {
 }
 
 (async function main() {
+  // First: some screens below end with a return, and they need the way out too.
+  for (const btn of document.querySelectorAll(".go-home")) btn.addEventListener("click", () => { location.href = BASE; });
   if (!window.isSecureContext) {
     document.getElementById("https-modal").hidden = false;
     return;
@@ -1605,12 +1607,6 @@ async function loadConfig(btnJoin) {
     // same identity. Quality preset, language, and other localStorage
     // settings survive automatically.
     location.reload();
-  });
-  document.getElementById("ended-home").addEventListener("click", () => {
-    location.href = BASE;
-  });
-  document.getElementById("full-home").addEventListener("click", () => {
-    location.href = BASE;
   });
 
   // On language change, applyDom() handles static [data-i18n] elements.

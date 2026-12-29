@@ -59,7 +59,8 @@ const STORAGE_PATIENCE_MS = 3000; // the Join button waits for this
 export async function loadDevice() {
   const giveUp = new Promise((_, reject) => setTimeout(() => reject(new Error("the storage does not answer")), STORAGE_PATIENCE_MS));
   giveUp.catch(() => {});
-  // iOS loses the connection to the storage now and then, the next one works
+  // iOS loses the connection to the storage now and then. For some the next try
+  // works, others had to restart the phone
   // (https://bugs.webkit.org/show_bug.cgi?id=273827).
   for (let attempt = 1; attempt <= 3; attempt++) {
     try { return await deviceOf(await Promise.race([savedDevice(), giveUp])); }
