@@ -9,7 +9,7 @@ import { VERSION } from "/video-chat/js/version.js";
 import { keepInPhone } from "/video-chat/js/offline.js";
 import { BASE, roomFromAddress, roomUrl, serverUrl } from "/video-chat/js/site.js";
 import { knownSecret, rememberRoom } from "/video-chat/js/rooms.js";
-import { newSecret, openRoom, secretFrom } from "/video-chat/js/secret.js";
+import { openRoom, secretFrom } from "/video-chat/js/secret.js";
 import { loadDevice, meetDevice } from "/video-chat/js/device.js";
 import { codeInWords } from "/video-chat/js/check.js";
 import { answeredBy, connectionLines, isNews, isRelay, routeOf, selectedPair } from "/video-chat/js/route.js";
@@ -344,7 +344,6 @@ async function loadConfig(btnJoin) {
     history.replaceState(null, "", BASE); // the reply has addresses of the other person in it
     return;
   }
-  // A link without the key: of a version before 0.10.0, or only a part of it.
   const secretInLink = secretFrom(location.hash);
   const isCutLink = !secretInLink && /[#&]k=/.test(location.hash);
   const kept = knownSecret(roomName);
@@ -367,31 +366,16 @@ async function loadConfig(btnJoin) {
   }
 
   const btnJoin = document.getElementById("btn-join");
-  const btnNewLink = document.getElementById("btn-new-link");
-  const btnSendLink = document.getElementById("btn-send-link");
-  // With a cut link the room is there: a new one would only part the two.
-  btnNewLink.hidden = !!inviteCode || isCutLink;
-  if (secret) btnNewLink.classList.add("link-button");
   if (!secret && !invitation) btnJoin.hidden = true;
   // Anybody can send a link with a name that is on the list. It takes the place
   // of the one kept only when the person joins.
   if (isOtherRoom) joinText("room.otherLink");
   if (!secret && !inviteCode) {
-    log("[ui] link without the key:", isCutLink ? "cut" : "old");
-    setText("join-title", isCutLink ? "room.cutTitle" : "room.oldTitle");
-    joinText(isCutLink ? "room.cutLink" : "room.oldLink");
+    log("[ui] link without the key:", isCutLink ? "cut" : "none at all");
+    setText("join-title", "room.cutTitle");
+    joinText("room.cutLink");
+    document.getElementById("btn-by-link").hidden = true;
   }
-  btnNewLink.addEventListener("click", () => {
-    log("[ui] tap: new link");
-    useSecret(newSecret());
-    setText("join-title", "room.newTitle");
-    joinText("room.newLink");
-    btnNewLink.hidden = true;
-    btnSendLink.hidden = btnJoin.hidden = false;
-  });
-  btnSendLink.addEventListener("click", async () => {
-    if (await shareLink(roomLink()) === "copied") btnSendLink.textContent = t("status.linkCopied");
-  });
 
   const [device, cfg] = await Promise.all([loadDevice(), loadConfig(btnJoin)]);
   const wsUrl = cfg.signalingUrl || new URL(serverUrl("/ws"), location.href).href.replace(/^http/, "ws");
@@ -407,10 +391,10 @@ async function loadConfig(btnJoin) {
   const hasTurnPassword = (servers) => servers.some((s) => s.credential);
   // null: no TURN password at all.
   let credentialsAt = hasTurnPassword(cfg.iceServers) ? Date.now() : null;
-  const PATH_KEY = "webvideochat.path";
   const signaling = new Channels(wsUrl, {
     device,
-    relayOnly: localStorage.getItem(PATH_KEY) === "relay",
+    // Nothing on the screen sets it: only the tests and check-live.mjs.
+    relayOnly: localStorage.getItem("webvideochat.withoutServer") === "1",
     getIce: () => ({
       iceServers: call.iceServers,
       iceAge: credentialsAt === null ? null : Math.round((Date.now() - credentialsAt) / 1000),
@@ -1681,12 +1665,6 @@ async function loadConfig(btnJoin) {
     setBtnState(btnFit,   filled ? "fitContain" : "fitFill",  filled ? "ctl.fit" : "ctl.fill");
     syncFsButton();
   });
-
-  // Which way to meet: everything at once, or without our server (to check
-  // that the spare way works). Applies to the next call.
-  const selectPath = document.getElementById("select-path");
-  selectPath.value = localStorage.getItem(PATH_KEY) === "relay" ? "relay" : "auto";
-  selectPath.addEventListener("change", () => localStorage.setItem(PATH_KEY, selectPath.value));
 
   // --- A call by links (invite.js) ---
   const linkModal = document.getElementById("link-modal");

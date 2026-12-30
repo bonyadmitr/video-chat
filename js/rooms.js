@@ -1,6 +1,4 @@
 // Rooms with a name given by a person, the newest first: { name, secret }.
-// Before 0.10.0 there were only names; such a room has no secret, and opening
-// it leads to "make a new link".
 const KEY = "webvideochat.recent";
 const MAX_ROOMS = 6;
 const RANDOM_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -10,10 +8,11 @@ export const sameName = (name) => name.normalize("NFC").toLowerCase();
 
 export function recentRooms() {
   try {
-    const list = JSON.parse(localStorage.getItem(KEY));
-    return list.map((r) => (typeof r === "string" ? { name: decodeName(r), secret: null } : r))
-      // 0.9.2 kept a Cyrillic name twice: in letters and in codes.
-      .filter((r, i, all) => all.findIndex((other) => other.name === r.name) === i);
+    const list = JSON.parse(localStorage.getItem(KEY)) ?? [];
+    // Before 0.10.0 a room had no secret: nothing can open it now.
+    const rooms = list.filter((r) => r?.secret);
+    if (rooms.length < list.length) save(rooms);
+    return rooms;
   } catch { return []; }
 }
 
