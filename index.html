@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-LlKq7ZCZ3ZX0muo3wkPMHEcaADc18ua4vfUmF5Jgzfg=' 'sha256-sFHhS6QGni2/rS5zbqcAaqaMHtWzPgZebJ/VBlKOUKQ='; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://webvideochat-lfyx.onrender.com wss://webvideochat-lfyx.onrender.com wss://nostrelay.circum.space wss://relay.mostro.network wss://relay.guggero.org wss://relay.snort.social wss://relay.nostr.com wss://nostr.bitcoiner.social wss://relay.primal.net wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-LlKq7ZCZ3ZX0muo3wkPMHEcaADc18ua4vfUmF5Jgzfg=' 'sha256-3qybk3RPZKYOPNpKOAgLB1h3V++ncROocorOqhSoQkI='; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://webvideochat-lfyx.onrender.com wss://webvideochat-lfyx.onrender.com wss://nostrelay.circum.space wss://relay.mostro.network wss://relay.guggero.org wss://relay.snort.social wss://relay.nostr.com wss://nostr.bitcoiner.social wss://relay.primal.net wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -228,15 +228,9 @@
     }
     renderRecent();
 
-    let isSaved = false;
-    const paintVersion = () => {
-      document.querySelector(".app-version").textContent = `v${VERSION}${isSaved ? " · " + t("install.saved") : ""}`;
-    };
-    window.addEventListener("langchange", paintVersion);
     keepInPhone({
       // Not while a link is being pasted: the reload would wipe the field.
       onNewVersion: () => { if (!document.getElementById("room-name").value) location.reload(); },
-      onSaved: () => { isSaved = true; paintVersion(); },
     });
 
     // The saved page of Safari is thrown away after a week without visits; the

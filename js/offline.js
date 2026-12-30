@@ -1,11 +1,8 @@
 import { log, warn } from "/video-chat/js/logger.js";
 import { BASE } from "/video-chat/js/site.js";
 
-/**
- * onNewVersion: a newer page has been saved and is ready to open.
- * onSaved: the page will open without the network.
- */
-export async function keepInPhone({ onNewVersion = () => {}, onSaved = () => {} } = {}) {
+/** onNewVersion: a newer page has been saved and is ready to open. */
+export async function keepInPhone({ onNewVersion = () => {} } = {}) {
   if (!("serviceWorker" in navigator)) return;
   // On a developer's computer the saved page would hide every edit.
   const wanted = location.protocol === "https:" || localStorage.getItem("webvideochat.offline") === "1";
@@ -21,7 +18,6 @@ export async function keepInPhone({ onNewVersion = () => {}, onSaved = () => {} 
       worker.addEventListener("statechange", () => log("[offline] new version:", worker.state));
     });
     await serviceWorker.ready;
-    onSaved();
     // Asks the browser not to throw the page away when space runs out.
     await navigator.storage?.persist?.();
   } catch (err) {

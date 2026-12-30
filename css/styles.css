@@ -36,7 +36,8 @@ button {
   border-radius: var(--radius);
   cursor: pointer;
 }
-button:hover { background: var(--accent-hover); }
+/* :where, or this beats the background of every single class: a text button turned blue under the pointer. */
+button:where(:hover) { background: var(--accent-hover); }
 button.secondary { background: var(--surface-2); }
 button.danger    { background: var(--danger); }
 
@@ -456,6 +457,7 @@ button.danger    { background: var(--danger); }
   font-size: 0.85rem; text-decoration: underline;
   min-height: 44px; margin-top: 0.5rem;
 }
+.link-button:hover { color: var(--text); }
 #link-reply-row { display: block; margin-top: 1rem; }
 #link-reply-row[hidden] { display: none; }
 /* 16px: with a smaller font Safari zooms the page in on focus. */
